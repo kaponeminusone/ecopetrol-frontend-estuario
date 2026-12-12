@@ -1,107 +1,28 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Layers, PanelRight, Undo2, ArrowLeft, ChevronDown, ChevronUp, TriangleAlert } from 'lucide-react';
-import { MACHINE_TYPES, findMachine, healthState } from '../data';
+import { useEffect, useState } from 'react';
+import { Layers, PanelRight, ArrowLeft, ChevronDown, ChevronUp, TriangleAlert, Package } from 'lucide-react';
+import { MACHINE_TYPES, findMachine } from '../data';
 import { MachineView, SIDE_VIEW } from '../three/Models';
 import MachineInfo from '../components/MachineInfo';
-import { State, money, STATE_COLOR } from '../components/ui';
+import { State } from '../components/ui';
 import Info from '../components/Info';
+import { hmap } from './Planta';
+import LiveCascade from '../components/LiveCascade';
+import { livePart } from '../data';
 
-const RISK_STROKE = { high: '#ff3b30', med: '#ff9500', low: '#c7c7cc' };
-const RISK_TXT = { high: 'Riesgo alto', med: 'Riesgo medio', low: 'Riesgo bajo' };
-const RISK_W = { high: 1, med: 0.5, low: 0.2 };
-const ROOT_FILL = { good: '#34c759', watch: '#e6b800', warn: '#ff9500', crit: '#ff3b30' };
-
-// Aplana la cascada en nodos con profundidad y padre
-function flatten(origin) {
-  const nodes = [{ id: origin.id, depth: 0, parent: null, risk: null, why: null }];
-  const walk = (items, depth, parent) => items.forEach((n) => {
-    nodes.push({ id: n.machine, depth, parent, risk: n.risk, why: n.why });
-    walk(n.children, depth + 1, n.machine);
-  });
-  walk(origin.cascade, 1, origin.id);
-  return nodes;
-}
-
-function useSize(ref) {
-  const [s, setS] = useState({ w: 600, h: 220 });
-  useLayoutEffect(() => {
-    if (!ref.current) return;
-    const ro = new ResizeObserver(([e]) => setS({ w: e.contentRect.width, h: e.contentRect.height }));
-    ro.observe(ref.current);
-    return () => ro.disconnect();
-  }, [ref]);
-  return s;
-}
-
-function CascadeMap({ origin, focusId, onPick }) {
-  const box = useRef();
-  const { w, h } = useSize(box);
-  const nodes = useMemo(() => flatten(origin), [origin]);
-  const NW = 196, NH = 54;
-  const layout = useMemo(() => {
-    const maxD = Math.max(...nodes.map((n) => n.depth));
-    const colW = maxD ? Math.max(NW + 40, (w - NW - 8) / maxD) : 0;
-    // hojas en orden de recorrido → reparto vertical
-    const kids = (id) => nodes.filter((n) => n.parent === id);
-    const leaves = nodes.filter((n) => !kids(n.id).length);
-    const pos = {};
-    const usableH = Math.max(NH, h - NH - 8);
-    leaves.forEach((n, i) => { pos[n.id] = { y: 4 + (leaves.length === 1 ? usableH / 2 : (i / (leaves.length - 1)) * usableH) }; });
-    const setY = (n) => {
-      if (pos[n.id]) return pos[n.id].y;
-      const ys = kids(n.id).map(setY);
-      pos[n.id] = { y: ys.reduce((a, b) => a + b, 0) / ys.length };
-      return pos[n.id].y;
-    };
-    setY(nodes[0]);
-    nodes.forEach((n) => { pos[n.id].x = 4 + n.depth * colW; });
-    return pos;
-  }, [nodes, w, h]);
-
-  return (
-    <div ref={box} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
-      <svg width={w} height={h} role="img" aria-label={`Cascada de ${origin.tag}`}>
-        {nodes.slice(1).map((n) => {
-          const a = layout[n.parent], b = layout[n.id];
-          const x1 = a.x + NW, y1 = a.y + NH / 2, x2 = b.x, y2 = b.y + NH / 2, mx = (x1 + x2) / 2;
-          return <path key={`e-${n.id}`} className="c-edge" d={`M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`} stroke={RISK_STROKE[n.risk]} />;
-        })}
-        {nodes.map((n) => {
-          const m = findMachine(n.id);
-          const p = layout[n.id];
-          const on = n.id === focusId;
-          const sub = n.depth === 0 ? `Origen, salud ${m.worst.health}%` : `${RISK_TXT[n.risk]}, ${money(m.lossPerHour * RISK_W[n.risk])}/h`;
-          return (
-            <g key={n.id} className={`c-node${on ? ' on' : ''}`} transform={`translate(${p.x},${p.y})`} onClick={() => onPick(n.id)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && onPick(n.id)}>
-              <title>{n.why ? `${m.name}: ${n.why}` : m.name}</title>
-              <rect className="bg" width={NW} height={NH} rx={16} />
-              <circle cx={16} cy={NH / 2} r={4} fill={n.depth === 0 ? ROOT_FILL[healthState(m.worst.health).key] : RISK_STROKE[n.risk]} />
-              <text className="t1" x={28} y={23}>{m.tag} <tspan style={{ fontWeight: 450 }}>{m.name.length > 17 ? m.name.slice(0, 16) + '…' : m.name}</tspan></text>
-              <text className="t2" x={28} y={40}>{sub}</text>
-            </g>
-          );
-        })}
-      </svg>
-    </div>
-  );
-}
-
-export default function Maquina({ machine: origin, go, focus, clock }) {
-  const [focusId, setFocusId] = useState(origin.id);
+export default function Maquina({ machine: origin, go, focus, clock, repair }) {
   const [part, setPart] = useState(focus.part);
   const [explode, setExplode] = useState(0);
   const [pinned, setPinned] = useState(() => localStorage.getItem('pinMachine') !== '0');
   const [expanded, setExpanded] = useState(false);
-  const [cascadeOpen, setCascadeOpen] = useState(true);
+  const [cascadeOpen, setCascadeOpen] = useState(false);
 
-  useEffect(() => { setFocusId(origin.id); }, [origin.id]);
-  useEffect(() => { setPart(focusId === origin.id ? focus.part : null); }, [focusId, origin.id, focus.part]);
+  useEffect(() => { setPart(focus.part); }, [origin.id, focus.part]);
   useEffect(() => { localStorage.setItem('pinMachine', pinned ? '1' : '0'); }, [pinned]);
   useEffect(() => {
     setExplode(0);
     const t = setTimeout(() => setExplode(0.85), 400);
     return () => clearTimeout(t);
-  }, [focusId]);
+  }, [origin.id]);
   // Esc: deshace el despiece y vuelve a la vista de planta
   useEffect(() => {
     const k = (e) => {
@@ -113,17 +34,12 @@ export default function Maquina({ machine: origin, go, focus, clock }) {
 
   const toggleExpand = () => {
     setExpanded((v) => {
-      setCascadeOpen(v); // al ampliar se contrae la cascada; al reducir vuelve a abrirse
+      if (!v) setCascadeOpen(false);
       return !v;
     });
   };
 
-  const m = findMachine(focusId) ?? origin;
-  const nodes = useMemo(() => flatten(origin), [origin]);
-  const node = nodes.find((n) => n.id === focusId);
-  const context = focusId !== origin.id && node ? { origin, risk: node.risk, why: node.why } : null;
-  const affected = nodes.slice(1);
-  const totalRate = affected.reduce((s, n) => s + findMachine(n.id).lossPerHour * RISK_W[n.risk], 0);
+  const m = findMachine(origin.id) ?? origin;
   const rows = Math.min(7, m.components.length); // hasta 7 por columna; más piezas abren otra columna a la derecha
 
   return (
@@ -135,13 +51,12 @@ export default function Maquina({ machine: origin, go, focus, clock }) {
           </button>
           <div style={{ minWidth: 0 }}>
             <div className="t-label" style={{ marginBottom: 4 }}>
-              {context ? <>Afectada por {origin.tag}. </> : null}{m.tag}, {MACHINE_TYPES[m.type].label.toLowerCase()}, {m.area}
+              {m.tag}, {m.area}. Modelo de referencia: {MACHINE_TYPES[m.type].label.toLowerCase()}
             </div>
             <h1 className="t-display">{m.name}</h1>
           </div>
           <State machine={m} />
           <div className="end">
-            {context && <button className="btn" onClick={() => setFocusId(origin.id)}><Undo2 size={15} /> Volver a {origin.tag}</button>}
             {!pinned && <button className="btn" onClick={() => setPinned(true)}><PanelRight size={16} /> Mostrar ficha</button>}
           </div>
         </div>
@@ -152,18 +67,17 @@ export default function Maquina({ machine: origin, go, focus, clock }) {
             <input type="range" min="0" max="1" step="0.01" value={explode} onChange={(e) => setExplode(+e.target.value)} aria-label="Despiece" />
           </div>
 
-          <div className="health-cols" style={{ gridTemplateRows: `repeat(${rows}, auto)` }} aria-label="Salud de las piezas">
+          <div className="health-cols" style={{ gridTemplateRows: `repeat(${rows}, auto)` }} aria-label="Piezas del modelo">
             {m.components.map((c) => {
-              const st = healthState(c.health).key;
-              const bad = c.health < 70;
+              const bad = c.state === 'crit' || c.state === 'warn';
               return (
-                <button key={c.id} className={`hrow${part === c.id ? ' on' : ''}${bad ? ' bad' : ''}`} onClick={() => setPart(part === c.id ? null : c.id)}>
+                <button key={c.id} className={`hrow${part === c.id ? ' on' : ''}${bad ? ' bad' : ''}${c.linked ? ' linked' : ''}`} onClick={() => setPart(part === c.id ? null : c.id)}
+                  title={c.linked ? `Pieza ligada a ${c.badge}: ${m.material?.name}` : 'Sin telemetría'}>
                   <span className="hname">
-                    {bad ? <TriangleAlert size={13} className="blink" style={{ color: c.health < 45 ? 'var(--crit)' : 'var(--warn)' }} /> : <i className={`dot ${st}`} />}
+                    {bad ? <TriangleAlert size={13} className="blink" style={{ color: c.state === 'crit' ? 'var(--crit)' : 'var(--warn)' }} /> : c.linked ? <Package size={13} style={{ color: 'var(--ink-2)' }} /> : <i className="dot none" />}
                     {c.name}
                   </span>
-                  <span className="hval num">{c.health}%</span>
-                  <span className="meter"><i className={bad ? 'blink' : ''} style={{ width: `${c.health}%`, background: STATE_COLOR[st] }} /></span>
+                  <span className="hval">{m.live && c.id === livePart(m) && (m.downSince || m.live.health < 100) ? (m.downSince ? 'Parada (sim.)' : `${Math.round(m.live.health)} % (sim.)`) : c.linked ? c.badge : 'Sin telemetría'}</span>
                 </button>
               );
             })}
@@ -174,7 +88,7 @@ export default function Maquina({ machine: origin, go, focus, clock }) {
               className="view"
               type={m.type}
               id={m.id}
-              health={Object.fromEntries(m.components.map((c) => [c.id, c.health]))}
+              health={hmap(m)}
               names={Object.fromEntries(m.components.map((c) => [c.id, c.name]))}
               explode={explode}
               interactive
@@ -195,23 +109,14 @@ export default function Maquina({ machine: origin, go, focus, clock }) {
               {cascadeOpen ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
             </button>
             <h3 className="t-title" style={{ fontSize: 16 }}>Cascada</h3>
-            <Info title="Cascada">
-              Vista de dependencias: qué máquinas dejan de producir si la de origen se detiene, según cómo están conectadas en la línea. Las líneas indican el riesgo de que la parada se propague (rojo alto, naranja medio, gris bajo) y cada nodo muestra la pérdida por hora estimada. Pulsa un nodo para ver su modelo y su ficha; aparecer aquí no significa que esa máquina esté averiada.
-            </Info>
-            <span className="t-label">
-              {affected.length
-                ? `Si falla ${origin.tag} se ven afectadas ${affected.length} máquinas, hasta ${money(totalRate)} por hora`
-                : `${origin.tag} no afecta a otras máquinas`}
-            </span>
-            {cascadeOpen && (
-              <div className="end">
-                <span><i style={{ background: RISK_STROKE.high }} />Alto</span>
-                <span><i style={{ background: RISK_STROKE.med }} />Medio</span>
-                <span><i style={{ background: RISK_STROKE.low }} />Bajo</span>
-              </div>
-            )}
+            <Info title="Cascada">Qué equipos dejan de producir si este se detiene. El Excel del reto no trae cómo están conectados los equipos: el grafo está declarado a mano y rotulado HIPOTÉTICO, sin afectar al modelo ni a los KPIs.</Info>
+            <span className="t-label">HIPOTÉTICO</span>
           </div>
-          {cascadeOpen && <CascadeMap origin={origin} focusId={focusId} onPick={setFocusId} />}
+          {cascadeOpen && (
+            <div style={{ padding: '4px 4px 8px', overflow: 'auto' }}>
+              <LiveCascade machine={m} go={go} />
+            </div>
+          )}
         </section>
       </div>
 
@@ -221,14 +126,13 @@ export default function Maquina({ machine: origin, go, focus, clock }) {
           className="docked"
           machine={m}
           part={part}
-          context={context}
           go={go}
           clock={clock}
           pinned
-          onPin={() => { setPinned(false); setExpanded(false); setCascadeOpen(true); }}
+          onPin={() => { setPinned(false); setExpanded(false); }}
           onExpand={toggleExpand}
           expanded={expanded}
-          onPickCascade={(id) => (nodes.some((n) => n.id === id) ? setFocusId(id) : go({ page: 'maquina', machine: id }))}
+          onRepair={repair}
         />
       )}
     </div>

@@ -1,0 +1,68 @@
+/* Pantalla de carga inicial (Cónclave Cromático) */
+.cc-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  background: var(--bg, #f5f5f7);
+  transition: opacity var(--cc-exit, 650ms) ease, visibility 0s linear var(--cc-exit, 650ms);
+}
+.cc-loader.leaving { opacity: 0; visibility: hidden; pointer-events: none; }
+.cc-loader.leaving .cc-loader-inner { transform: scale(1.04); }
+
+.cc-loader-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  transition: transform var(--cc-exit, 650ms) cubic-bezier(.2, .7, .2, 1);
+}
+
+.cc-emblem { animation: cc-enter 900ms cubic-bezier(.2, .8, .2, 1) both, cc-float 4.8s ease-in-out 900ms infinite; }
+.cc-eye { display: block; overflow: visible; }
+
+.cc-brand {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: .32em;
+  text-transform: uppercase;
+  color: var(--ink-2, #6e6e73);
+  animation: cc-fade 700ms ease 250ms both;
+}
+
+.cc-progress { width: 260px; display: grid; gap: 10px; animation: cc-fade 700ms ease 400ms both; }
+.cc-bar {
+  height: 6px;
+  border-radius: 99px;
+  background: var(--fill, #e8e8ed);
+  overflow: hidden;
+}
+.cc-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background-size: 260px 100%;
+  background-repeat: no-repeat;
+  box-shadow: 0 0 12px rgba(120, 90, 200, .25);
+}
+.cc-status {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 12.5px;
+  color: var(--ink-2, #6e6e73);
+}
+.cc-status b { font-weight: 600; color: var(--ink, #1d1d1f); font-variant-numeric: tabular-nums; }
+.cc-msg { animation: cc-msg 360ms ease both; white-space: nowrap; }
+
+@keyframes cc-enter { from { opacity: 0; transform: scale(.86) translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes cc-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+@keyframes cc-fade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes cc-msg { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .cc-emblem, .cc-brand, .cc-progress, .cc-msg { animation: none; }
+  .cc-loader, .cc-loader-inner { transition: none; }
+}
