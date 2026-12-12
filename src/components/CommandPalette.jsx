@@ -1,0 +1,125 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Search, Factory, Cog, Package, ClipboardList, LayoutDashboard, Wrench, CornerDownLeft, ArrowUp, ArrowDown } from 'lucide-react';
+import { ALL_MACHINES, SPARES, WORK_ORDERS, PLANTS } from '../data';
+import { State } from './ui';
+
+const PAGES = [
+  { page: 'planta', label: 'Vista de planta', icon: Factory, key: '1' },
+  { page: 'maquina', label: 'Ficha de máquina', icon: Cog, key: '2' },
+  { page: 'inventario', label: 'Inventario de repuestos', icon: Package, key: '3' },
+  { page: 'historial', label: 'Registro de mantenimiento', icon: ClipboardList, key: '4' },
+  { page: 'dashboards', label: 'Dashboards', icon: LayoutDashboard, key: '5' },
+];
+
+const norm = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+
+export default function CommandPalette({ onClose, onGo }) {
+  const [q, setQ] = useState('');
+  const [idx, setIdx] = useState(0);
+  const inputRef = useRef();
+  const listRef = useRef();
+
+  useEffect(() => inputRef.current?.focus(), []);
+
+  const groups = useMemo(() => {
+    const n = norm(q.trim());
+    const match = (...fields) => !n || fields.some((f) => norm(String(f)).includes(n));
+    const pages = PAGES.filter((p) => match(p.label, p.page)).map((p) => ({ kind: 'page', ...p }));
+    const machines = ALL_MACHINES.filter((m) => match(m.tag, m.name, m.area)).slice(0, n ? 8 : 5).map((m) => ({ kind: 'machine', m }));
+    const spares = n ? SPARES.filter((s) => match(s.code, s.name, s.supplier)).slice(0, 6).map((s) => ({ kind: 'spare', s })) : [];
+    const wos = n ? WORK_ORDERS.filter((w) => match(`#${w.id}`, w.id, w.title, w.machine)).slice(0, 6).map((w) => ({ kind: 'wo', w })) : [];
+    return [
+      ['Ir a', pages],
+      ['Máquinas', machines],
+      ['Repuestos', spares],
+      ['Órdenes de trabajo', wos],
+    ].filter(([, items]) => items.length);
+  }, [q]);
+
+  const flat = groups.flatMap(([, items]) => items);
+  useEffect(() => setIdx(0), [q]);
+  useEffect(() => {
+    listRef.current?.querySelector('.res.on')?.scrollIntoView({ block: 'nearest' });
+  }, [idx]);
+
+  const run = (item) => {
+    if (!item) return;
+    if (item.kind === 'page') onGo({ page: item.page });
+    if (item.kind === 'machine') onGo({ page: 'maquina', machine: item.m.id, plant: item.m.plant });
+    if (item.kind === 'spare') onGo({ page: 'inventario', spare: item.s.code });
+    if (item.kind === 'wo') onGo({ page: 'historial', wo: item.w.id });
+    onClose();
+  };
+
+  const onKey = (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setIdx((i) => Math.min(flat.length - 1, i + 1)); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); setIdx((i) => Math.max(0, i - 1)); }
+    if (e.key === 'Enter') { e.preventDefault(); run(flat[idx]); }
+    if (e.key === 'Escape') onClose();
+  };
+
+  let k = -1;
+  return (
+    <div className="overlay" onMouseDown={onClose}>
+      <div className="palette" onMouseDown={(e) => e.stopPropagation()} role="dialog" aria-label="Búsqueda rápida">
+        <div className="p-in">
+          <Search size={18} />
+          <input ref={inputRef} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} placeholder="Buscar máquina, repuesto, OT o sección…" />
+        </div>
+        <div className="results" ref={listRef}>
+          {flat.length === 0 && <div className="empty">Sin resultados para «{q}»</div>}
+          {groups.map(([title, items]) => (
+            <div key={title}>
+              <div className="group">{title}</div>
+              {items.map((it) => {
+                k++;
+                const i = k;
+                const on = i === idx;
+                const common = { className: `res${on ? ' on' : ''}`, onMouseEnter: () => setIdx(i), onClick: () => run(it) };
+                if (it.kind === 'page') {
+                  const Icon = it.icon;
+                  return (
+                    <button key={it.page} {...common}>
+                      <Icon size={16} /> {it.label} <span className="r-sub"><span className="kbd">{it.key}</span></span>
+                    </button>
+                  );
+                }
+                if (it.kind === 'machine')
+                  return (
+                    <button key={it.m.id} {...common}>
+                      <Cog size={16} />
+                      <span style={{ color: 'var(--ink-2)', fontWeight: 560 }}>{it.m.tag}</span> {it.m.name}
+                      <span className="r-sub row">
+                        {PLANTS.find((p) => p.id === it.m.plant).name}
+                        <State machine={it.m} />
+                      </span>
+                    </button>
+                  );
+                if (it.kind === 'spare')
+                  return (
+                    <button key={it.s.code} {...common}>
+                      <Package size={16} />
+                      <span style={{ color: 'var(--ink-2)', fontWeight: 560 }}>{it.s.code}</span> {it.s.name}
+                      <span className="r-sub">Stock {it.s.qty}</span>
+                    </button>
+                  );
+                return (
+                  <button key={it.w.id} {...common}>
+                    <Wrench size={16} />
+                    <span style={{ color: 'var(--ink-2)' }}>{it.w.id}</span> {it.w.title}
+                    <span className="r-sub">{it.w.machine}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+        <div className="p-foot">
+          <span><ArrowUp size={12} /><ArrowDown size={12} /> navegar</span>
+          <span><CornerDownLeft size={12} /> abrir</span>
+          <span><span className="kbd">Esc</span> cerrar</span>
+        </div>
+      </div>
+    </div>
+  );
+}

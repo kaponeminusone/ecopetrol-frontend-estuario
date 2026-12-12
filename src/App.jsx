@@ -1,0 +1,281 @@
+import { Component, useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react';
+import { Search, ChevronDown, Check, Menu as MenuIcon, ArrowUpRight, Factory, Cog, Package, ClipboardList, LayoutDashboard, Zap, TriangleAlert } from 'lucide-react';
+import { PLANTS, MACHINES, ALL_MACHINES, NOW, isPriority, priorityScore, shiftOf, simulateFailure } from './data';
+import CommandPalette from './components/CommandPalette';
+import { openWindow } from './components/ui';
+import { SceneCanvas } from './three/Models';
+import Planta from './pages/Planta';
+
+const Maquina = lazy(() => import('./pages/Maquina'));
+const Inventario = lazy(() => import('./pages/Inventario'));
+const Historial = lazy(() => import('./pages/Historial'));
+const Dashboards = lazy(() => import('./pages/Dashboards'));
+
+export const NAV = [
+  { page: 'planta', label: 'Planta', hint: 'Máquinas en 3D y su estado', icon: Factory, key: '1' },
+  { page: 'maquina', label: 'Máquina', hint: 'Despiece, ficha y cascada', icon: Cog, key: '2' },
+  { page: 'inventario', label: 'Inventario', hint: 'Repuestos y stock', icon: Package, key: '3' },
+  { page: 'historial', label: 'Registro', hint: 'Reparaciones y mantenimiento', icon: ClipboardList, key: '4' },
+  { page: 'dashboards', label: 'Dashboards', hint: 'Producción, eficiencia y pronóstico', icon: LayoutDashboard, key: '5' },
+];
+const PAGES = NAV.map((n) => n.page);
+
+// Si una sección falla, muestra qué pasó y cómo seguir en lugar de una pantalla vacía
+class SectionBoundary extends Component {
+  state = { error: null };
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidUpdate(prev) { if (prev.page !== this.props.page && this.state.error) this.setState({ error: null }); }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="page" style={{ alignItems: 'flex-start', justifyContent: 'center', padding: 48 }}>
+        <h1 className="t-title">Esta sección no se pudo mostrar</h1>
+        <p className="t-sub" style={{ margin: 0 }}>{String(this.state.error.message)}</p>
+        <button className="btn green" onClick={() => window.location.reload()}>Recargar</button>
+      </div>
+    );
+  }
+}
+
+// Una alarma se identifica por máquina + motivo: si la misma máquina vuelve a fallar, suena otra vez
+export const alarmKey = (m) => `${m.id}@${m.downSince ? m.downSince.getTime() : 'h' + m.worst.health}`;
+
+// Pitido doble con Web Audio. El navegador sólo deja sonar tras un primer gesto del usuario.
+function useAlarmSound(active) {
+  const ctxRef = useRef();
+  useEffect(() => {
+    const unlock = () => {
+      try {
+        if (!ctxRef.current) ctxRef.current = new (window.AudioContext || window.webkitAudioContext)();
+        ctxRef.current.resume?.();
+      } catch { /* sin audio */ }
+    };
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('keydown', unlock);
+    return () => { window.removeEventListener('pointerdown', unlock); window.removeEventListener('keydown', unlock); };
+  }, []);
+  useEffect(() => {
+    if (!active) return;
+    const beep = () => {
+      const ctx = ctxRef.current;
+      if (!ctx || ctx.state !== 'running') return;
+      [0, 0.24].forEach((off) => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = 'sine';
+        o.frequency.value = 880;
+        const t = ctx.currentTime + off;
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(0.2, t + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.17);
+        o.connect(g).connect(ctx.destination);
+        o.start(t);
+        o.stop(t + 0.2);
+      });
+    };
+    beep();
+    const t = setInterval(beep, 1800);
+    return () => clearInterval(t);
+  }, [active]);
+}
+
+function parseHash() {
+  const [, page = 'planta', param] = window.location.hash.split('/');
+  return { page: PAGES.includes(page) ? page : 'planta', param: param ? decodeURIComponent(param) : null };
+}
+
+function usePopover() {
+  const [open, setOpen] = useState(false);
+  const ref = useRef();
+  useEffect(() => {
+    if (!open) return;
+    const close = (e) => !ref.current?.contains(e.target) && setOpen(false);
+    const esc = (e) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', esc);
+    return () => { window.removeEventListener('mousedown', close); window.removeEventListener('keydown', esc); };
+  }, [open]);
+  return [open, setOpen, ref];
+}
+
+function PlantSelect({ plant, setPlant }) {
+  const [open, setOpen, ref] = usePopover();
+  const p = PLANTS.find((x) => x.id === plant);
+  return (
+    <div ref={ref} style={{ position: 'relative' }}>
+      <button className="pill-select" onClick={() => setOpen((o) => !o)} aria-haspopup="listbox" aria-expanded={open}>
+        {p.name} <ChevronDown size={15} style={{ color: 'var(--ink-2)' }} />
+      </button>
+      {open && (
+        <div className="popover" style={{ top: 44, left: 0 }} role="listbox">
+          {PLANTS.map((x) => {
+            const n = MACHINES[x.id].filter(isPriority).length;
+            return (
+              <button key={x.id} className={`pop-item${x.id === plant ? ' on' : ''}`} onClick={() => { setPlant(x.id); setOpen(false); }}>
+                <div>{x.name}<small>{x.city}, {MACHINES[x.id].length} máquinas{n ? `, ${n} con prioridad` : ''}</small></div>
+                <span className="end">{x.id === plant && <Check size={16} style={{ color: 'var(--ink)' }} />}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MainMenu({ page, go, onSimulate }) {
+  const [open, setOpen, ref] = usePopover();
+  return (
+    <div ref={ref} style={{ position: 'relative' }}>
+      <button className="btn green" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <MenuIcon size={16} /> Menú
+      </button>
+      {open && (
+        <div className="popover" style={{ top: 44, right: 0, width: 330 }}>
+          {NAV.map((n) => {
+            const Icon = n.icon;
+            return (
+              <div key={n.page} className={`pop-item${page === n.page ? ' on' : ''}`} role="button" tabIndex={0}
+                onClick={() => { go({ page: n.page }); setOpen(false); }}
+                onKeyDown={(e) => e.key === 'Enter' && (go({ page: n.page }), setOpen(false))}>
+                <Icon size={18} style={{ color: 'var(--ink-2)' }} />
+                <div>{n.label}<small>{n.hint}</small></div>
+                <span className="end">
+                  <span className="kbd">{n.key}</span>
+                  <button className="ext" onClick={(e) => { e.stopPropagation(); openWindow(`#/${n.page}`); setOpen(false); }} title="Abrir en otra ventana">
+                    <ArrowUpRight size={15} />
+                  </button>
+                </span>
+              </div>
+            );
+          })}
+          <div className="pop-sep" />
+          <button className="pop-item" onClick={() => { onSimulate(); setOpen(false); }}>
+            <Zap size={18} style={{ color: 'var(--ink-2)' }} />
+            <div>Simular una falla<small>Prueba la alarma con una máquina sana</small></div>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  const rootRef = useRef();
+  const initial = parseHash();
+  const [page, setPage] = useState(initial.page);
+  const [plant, setPlant] = useState(() => (initial.page === 'maquina' && initial.param ? ALL_MACHINES.find((m) => m.id === initial.param)?.plant : null) ?? 'A');
+  const [machineId, setMachineId] = useState(() => {
+    if (initial.page === 'maquina' && initial.param) return initial.param;
+    return [...MACHINES.A].sort((a, b) => priorityScore(a) - priorityScore(b))[0].id;
+  });
+  const [focus, setFocus] = useState({ spare: initial.page === 'inventario' ? initial.param : null, wo: initial.page === 'historial' && initial.param ? Number(initial.param) : null, part: null });
+  const [palette, setPalette] = useState(false);
+  const [clock, setClock] = useState(() => new Date());
+  const [tick, setTick] = useState(0);          // fuerza recálculo tras simular una falla
+  const [reorg, setReorg] = useState(0);        // pide a Planta reordenar por prioridad
+  const [ack, setAck] = useState(() => new Set(JSON.parse(localStorage.getItem('ackAlarms') || '[]')));
+
+  useEffect(() => {
+    const start = Date.now();
+    const t = setInterval(() => setClock(new Date()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const go = useCallback((o) => {
+    if (o.plant) setPlant(o.plant);
+    if (o.machine) setMachineId(o.machine);
+    setFocus((f) => ({
+      spare: o.spare ?? (o.page === 'inventario' ? null : f.spare),
+      wo: o.wo ?? (o.page === 'historial' ? null : f.wo),
+      part: o.part ?? null,
+    }));
+    if (o.page) setPage(o.page);
+  }, []);
+
+  const changePlant = (p) => {
+    setPlant(p);
+    setMachineId([...MACHINES[p]].sort((a, b) => priorityScore(a) - priorityScore(b))[0].id);
+  };
+
+  useEffect(() => {
+    const param = page === 'maquina' ? machineId : page === 'inventario' ? focus.spare : page === 'historial' ? focus.wo : null;
+    const h = `#/${page}${param ? '/' + encodeURIComponent(param) : ''}`;
+    if (window.location.hash !== h) window.history.replaceState(null, '', h);
+  }, [page, machineId, focus]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette((p) => !p); return; }
+      if (e.key === '/' && !typing) { e.preventDefault(); setPalette(true); return; }
+      if (typing || palette || e.ctrlKey || e.metaKey || e.altKey) return;
+      const n = NAV.find((x) => x.key === e.key);
+      if (n) go({ page: n.page });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [go, palette]);
+
+  const machines = useMemo(() => [...MACHINES[plant]], [plant, tick]); // eslint-disable-line react-hooks/exhaustive-deps
+  const priorities = useMemo(() => ALL_MACHINES.filter(isPriority).sort((a, b) => priorityScore(a) - priorityScore(b)), [tick]); // eslint-disable-line react-hooks/exhaustive-deps
+  const unacked = priorities.filter((m) => !ack.has(alarmKey(m)));
+  useAlarmSound(unacked.length > 0);
+
+  // Atender: silencia, guarda como vistas y reordena con la más urgente en el centro
+  const acknowledge = useCallback((focusId) => {
+    const target = ALL_MACHINES.find((m) => m.id === focusId) ?? unacked[0] ?? priorities[0];
+    setAck((prev) => {
+      const next = new Set(prev);
+      priorities.forEach((m) => next.add(alarmKey(m)));
+      localStorage.setItem('ackAlarms', JSON.stringify([...next]));
+      return next;
+    });
+    if (target) { setPlant(target.plant); setMachineId(target.id); }
+    setPage('planta');
+    setReorg((r) => r + 1);
+  }, [unacked, priorities]);
+
+  const simulate = () => {
+    const healthy = MACHINES[plant].filter((m) => !isPriority(m));
+    if (!healthy.length) return;
+    const m = healthy[Math.floor(Math.random() * healthy.length)];
+    simulateFailure(m.id, new Date());
+    setTick((t) => t + 1);
+  };
+  const machine = useMemo(() => ALL_MACHINES.find((m) => m.id === machineId) ?? ALL_MACHINES[0], [machineId]);
+  const props = { plant, machines, machine, machineId, setMachineId, go, focus, clock, tick, reorg, alarm: { priorities: priorities.filter((m) => m.plant === plant), unacked: unacked.filter((m) => m.plant === plant), acknowledge } };
+
+  return (
+    <div ref={rootRef} style={{ height: '100%' }}>
+      <div className="app">
+        <header className="header">
+          <PlantSelect plant={plant} setPlant={changePlant} />
+          <div className="clock" title="Fecha y hora de planta">
+            <b className="num">{clock.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</b>
+            <span>{clock.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })}, turno {shiftOf(clock).name}</span>
+          </div>
+          <div className="spacer" />
+          {unacked.length > 0 && page !== 'planta' && (
+            <button className="alarm-mini" onClick={() => acknowledge()} title="Hay fallas sin atender">
+              <TriangleAlert size={16} /> {unacked.length} sin atender
+            </button>
+          )}
+          <button className="icon-btn" onClick={() => setPalette(true)} title="Buscar (Ctrl K)"><Search size={18} /></button>
+          <MainMenu page={page} go={go} onSimulate={simulate} />
+        </header>
+        <SectionBoundary page={page}>
+        <Suspense fallback={<div className="page" />}>
+          {page === 'planta' && <Planta {...props} />}
+          {page === 'maquina' && <Maquina {...props} />}
+          {page === 'inventario' && <Inventario {...props} />}
+          {page === 'historial' && <Historial {...props} />}
+          {page === 'dashboards' && <Dashboards {...props} />}
+        </Suspense>
+        </SectionBoundary>
+        {palette && <CommandPalette onClose={() => setPalette(false)} onGo={go} />}
+      </div>
+      <SceneCanvas eventSource={rootRef} />
+    </div>
+  );
+}
