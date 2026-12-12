@@ -20,27 +20,31 @@ const PALETTE = {
   select: '#2fb05a',
 };
 
-const PartCtx = createContext({ state: 'ok', selected: false, hovered: false });
+const PartCtx = createContext({ id: null, state: 'ok', selected: false, hovered: false });
 const ExplodeCtx = createContext(0);
+// Modo máscara (renders del cajón): la pieza indicada en blanco, el resto en negro, sin luz
+const MaskCtx = createContext(null);
 
-function M({ v = 'body', metal = 0.35, rough = 0.42 }) {
-  const { state, selected, hovered } = useContext(PartCtx);
+function M({ v = 'body', metal = 0.35, rough = 0.42, color: fixed, side }) {
+  const { id, state, selected, hovered } = useContext(PartCtx);
+  const mask = useContext(MaskCtx);
   const ref = useRef();
-  let color = PALETTE[v];
+  let color = fixed ?? PALETTE[v];
   if (v !== 'dark') {
     if (state === 'crit') color = PALETTE.crit;
     else if (state === 'warn') color = PALETTE.warn;
   }
   const emissive = selected ? PALETTE.select : state === 'crit' ? '#ff2a1f' : state === 'warn' ? '#ff9500' : hovered ? '#9aa0a8' : '#000000';
   useFrame(({ clock }) => {
-    if (!ref.current) return;
+    if (!ref.current || mask != null) return;
     // parpadeo: más rápido y fuerte en crítico que en alerta
     const t = clock.elapsedTime;
     if (state === 'crit' && !selected) ref.current.emissiveIntensity = 0.05 + 0.5 * (0.5 + 0.5 * Math.sin(t * 5));
     else if (state === 'warn' && !selected) ref.current.emissiveIntensity = 0.02 + 0.28 * (0.5 + 0.5 * Math.sin(t * 3));
     else ref.current.emissiveIntensity = selected ? 0.45 : hovered ? 0.25 : 0;
   });
-  return <meshStandardMaterial ref={ref} color={color} emissive={emissive} metalness={metal} roughness={rough} />;
+  if (mask != null) return <meshBasicMaterial color={id === mask ? '#ffffff' : '#000000'} side={side} toneMapped={false} />;
+  return <meshStandardMaterial ref={ref} color={color} emissive={emissive} metalness={metal} roughness={rough} side={side} />;
 }
 
 function partState(h) {
@@ -67,7 +71,7 @@ function Part({ id, offset = [0, 0, 0], ctx, children, label }) {
     return () => ctx.registry.delete(id);
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   const h = ctx.health?.[id];
-  const value = { state: partState(h), selected: ctx.selected === id, hovered: hover && ctx.interactive };
+  const value = { id, state: partState(h), selected: ctx.selected === id, hovered: hover && ctx.interactive };
   const htmlProps = ctx.portal ? { portal: ctx.portal } : {};
   return (
     <group
@@ -204,7 +208,7 @@ function PumpModel({ ctx }) {
         <CylX r={0.19} len={0.15} pos={[0.4, 1.0, 0]} v="dark" />
         <mesh position={[0.29, 1.0, 0]} rotation={[Math.PI / 2, 0, Math.PI / 2]}>
           <cylinderGeometry args={[0.34, 0.34, 0.6, 28, 1, true, 0, Math.PI]} />
-          <meshStandardMaterial color="#d9dde2" side={THREE.DoubleSide} metalness={0.3} roughness={0.5} />
+          <M color="#d9dde2" side={THREE.DoubleSide} metal={0.3} rough={0.5} />
         </mesh>
         <Box size={[0.6, 0.12, 0.7]} pos={[0.29, 0.62, 0]} />
         <Box size={[0.1, 0.5, 0.5]} pos={[0.29, 0.35, 0]} />
@@ -547,6 +551,8 @@ export function MachineScene({
   padPx = 0,
   padY = 0,
   labelsOut,
+  mask = null,
+  shadow = true,
 }) {
   const Model = MODELS[type] ?? PumpModel;
   const registry = useMemo(() => (labelsOut ? new Map() : null), [labelsOut, type]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -564,13 +570,15 @@ export function MachineScene({
         <Entrance id={id ?? type}>
           <Turntable speed={spin}>
             <ExplodeCtx.Provider value={explode}>
-              <Model key={type} ctx={ctx} />
+              <MaskCtx.Provider value={mask}>
+                <Model key={type} ctx={ctx} />
+              </MaskCtx.Provider>
             </ExplodeCtx.Provider>
           </Turntable>
         </Entrance>
       </group>
       <group ref={floor}>
-        <ContactShadows key={id ?? type} opacity={0.32} scale={SHADOW_SCALE[type] ?? 8} blur={2.6} far={3} resolution={256} frames={liveShadow ? Infinity : 60} color="#3a3f47" />
+        {shadow && mask == null && <ContactShadows key={id ?? type} opacity={0.32} scale={SHADOW_SCALE[type] ?? 8} blur={2.6} far={3} resolution={256} frames={liveShadow ? Infinity : 60} color="#3a3f47" />}
       </group>
       {interactive && <OrbitControls makeDefault enablePan={false} enableZoom={false} minPolarAngle={0.25} maxPolarAngle={Math.PI / 2.1} />}
       <AutoFit target={group} margin={margin} floorRef={floor} dir={dir} padPx={padPx} padY={padY} portal={portal} resetKey={id ?? type} />
@@ -670,14 +678,14 @@ function PartLabels({ data, parts, selected, onSelect, mode }) {
     <div ref={box} className="plabels" aria-hidden={false}>
       <svg className="plabels-svg">
         {parts.map((p) => (
-          <g key={p.id} className={`pl-${partState(p.health)}${selected === p.id ? ' pl-on' : ''}`}>
+          <g key={p.id} className={`pl-${p.state ?? partState(p.health)}${selected === p.id ? ' pl-on' : ''}`}>
             <polyline ref={(e) => (lines.current[p.id] = e)} fill="none" />
             <circle ref={(e) => (dots.current[p.id] = e)} r="3" />
           </g>
         ))}
       </svg>
       {parts.map((p) => {
-        const st = partState(p.health);
+        const st = p.state ?? partState(p.health);
         return (
           <button
             key={p.id}
@@ -685,11 +693,11 @@ function PartLabels({ data, parts, selected, onSelect, mode }) {
             className={`plabel pl-${st}${selected === p.id ? ' on' : ''}`}
             style={{ opacity: 0 }}
             onClick={(e) => { e.stopPropagation(); onSelect?.(p.id); }}
-            title={`${p.name}: ${p.health}%`}
+            title={p.health != null ? `${p.name}: ${p.health}%` : p.badge ? `${p.name}: repuesto ${p.badge}` : p.name}
           >
             {st !== 'ok' && <svg className="pl-warn" viewBox="0 0 24 24" width="13" height="13"><path d="M12 3 2 21h20L12 3z" fill="currentColor" /><path d="M12 10v5M12 18v.01" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" /></svg>}
             <span>{p.name}</span>
-            <b>{p.health}%</b>
+            {p.health != null ? <b>{p.health}%</b> : p.badge ? <b>{p.badge}</b> : null}
           </button>
         );
       })}
@@ -735,20 +743,6 @@ export function SceneCanvas({ eventSource, onCreated }) {
       style={{ position: 'fixed', inset: 0, pointerEvents: 'none' }}
     >
       <View.Port />
-    </Canvas>
-  );
-}
-
-/* Canvas local (para capas superpuestas como el cajón de máquinas):
-   cada item registra su elemento y se dibuja con <View track>. */
-export function LocalCanvas({ eventSource, items }) {
-  return (
-    <Canvas eventSource={eventSource} dpr={[1, 2]} gl={{ antialias: true, alpha: true }} style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 2 }}>
-      {items.map((it) => (
-        <View key={it.key} track={it.track}>
-          <MachineScene {...it.scene} />
-        </View>
-      ))}
     </Canvas>
   );
 }

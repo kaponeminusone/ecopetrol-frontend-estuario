@@ -1,236 +1,240 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Search, Plus, ArrowUpRight, Send } from 'lucide-react';
-import { WORK_ORDERS, PEOPLE, findMachine, MACHINE_TYPES, SPARES, NOW } from '../data';
-import { Avatar, ago, money, fmtDate } from '../components/ui';
+import { Search, ArrowUpRight, Send } from 'lucide-react';
+import { PLANS, ORDERS, findSpare, findMachine, DATA_END } from '../data';
+import { money, num, fmtDate, fmtMonth, daysBetween, LabelChip } from '../components/ui';
+import Info from '../components/Info';
 
-const STAGES = ['Reportada', 'Diagnóstico', 'Repuestos', 'Ejecución', 'Verificada'];
-const PRIO = { crítico: 'crit', alta: 'warn', media: 'watch' };
-const PRIO_TXT = { crit: 'Crítica', warn: 'Alta', watch: 'Media', good: 'Baja' };
+/* Registro = dos flujos reales del Excel:
+   - Planes (hoja Planes): mantenimiento programado y paradas de planta
+   - Compras (hoja Compras): órdenes de compra con su lead time real
+   Notas: locales del navegador (el Excel no trae comentarios ni responsables). */
 
-const prioOf = (w) => PRIO[w.labels.find((l) => PRIO[l])] ?? 'good';
-function stageOf(w) {
-  if (!w.open) return 5;
-  if (w.kind === 'intervencion') return w.status === 'aprobada' ? 3 : 2;
-  if (w.linked) return 2;
-  return w.checklist.some((c) => c.done) ? 1 : 0;
-}
-function bucket(d, now) {
-  const days = (now - d) / 86400000;
-  if (days < 1) return 'Hoy';
-  if (days < 7) return 'Esta semana';
-  if (days < 31) return 'Este mes';
-  return 'Anteriores';
-}
-const partName = (w) => {
-  const m = findMachine(w.machine);
-  return m ? MACHINE_TYPES[m.type].parts.find((p) => p.id === w.part)?.name : '';
-};
+const PLAN_STATE = { Pendiente: 'warn', Ejecutado: 'good', Cancelado: 'none' };
+const PO_STATE = { Abierta: 'watch', Recibida: 'good' };
 
-export default function Historial({ go, focus, clock }) {
-  const now = clock ?? NOW;
-  const [orders, setOrders] = useState(() => WORK_ORDERS.map((w) => ({ ...w, timeline: [...w.timeline], checklist: w.checklist.map((c) => ({ ...c })) })));
+const RECORDS = [
+  ...PLANS.map((p) => ({
+    kind: 'plan', id: p.plan_id, open: p.status === 'Pendiente', date: p.executed_on ?? p.cancelled_on ?? p.scheduled_on, raw: p,
+    title: `${p.plan_type}: ${num(p.planned_qty)} × ${findSpare(p.material_id)?.name ?? p.material_id}`,
+    material: p.material_id, state: PLAN_STATE[p.status], status: p.status,
+  })),
+  ...ORDERS.map((o) => ({
+    kind: 'po', id: o.po_id, open: o.status === 'Abierta', date: o.received_on ?? o.issued_on, raw: o,
+    title: `${num(o.ordered_qty)} × ${findSpare(o.material_id)?.name ?? o.material_id} a ${o.supplier_id}`,
+    material: o.material_id, state: PO_STATE[o.status], status: o.status,
+  })),
+].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
+const ORDERS_BY_PLAN = ORDERS.reduce((acc, o) => (o.plan_id ? ((acc[o.plan_id] ??= []).push(o), acc) : acc), {});
+
+const notesKey = 'rdop-notes-v1';
+const loadNotes = () => { try { return JSON.parse(localStorage.getItem(notesKey) || '{}'); } catch { return {}; } };
+
+export default function Historial({ go, focus }) {
   const [state, setState] = useState('open');
   const [kind, setKind] = useState('all');
   const [q, setQ] = useState('');
-  const [sel, setSel] = useState(focus.wo ?? WORK_ORDERS[0].id);
-  const [comment, setComment] = useState('');
+  const [sel, setSel] = useState(focus.wo ?? null);
+  const [notes, setNotes] = useState(loadNotes);
 
   useEffect(() => {
     if (!focus.wo) return;
     setSel(focus.wo);
-    const w = WORK_ORDERS.find((x) => x.id === focus.wo);
-    if (w) setState(w.open ? 'open' : 'closed');
+    const r = RECORDS.find((x) => x.id === focus.wo);
+    if (r) { setState(r.open ? 'open' : 'closed'); setKind('all'); }
   }, [focus.wo]);
 
   const list = useMemo(() => {
     const n = q.toLowerCase();
-    return orders
-      .filter((w) => (state === 'open' ? w.open : !w.open))
-      .filter((w) => kind === 'all' || w.kind === kind)
-      .filter((w) => !n || `${w.id} ${w.title} ${w.machine} ${w.labels.join(' ')}`.toLowerCase().includes(n))
-      .sort((a, b) => (b.closed ?? b.created) - (a.closed ?? a.created));
-  }, [orders, state, kind, q]);
+    return RECORDS
+      .filter((r) => (state === 'open' ? r.open : !r.open))
+      .filter((r) => kind === 'all' || r.kind === kind)
+      .filter((r) => !n || `${r.id} ${r.title} ${r.material} ${r.raw.supplier_id ?? ''} ${findSpare(r.material)?.equipmentId ?? ''}`.toLowerCase().includes(n));
+  }, [state, kind, q]);
 
   const groups = useMemo(() => {
     const g = [];
-    list.forEach((w) => {
-      const b = bucket(w.closed ?? w.created, now);
+    list.slice(0, 400).forEach((r) => {
+      const b = r.date ? fmtMonth(r.date.slice(0, 7), true) : 'Sin fecha';
       if (!g.length || g[g.length - 1][0] !== b) g.push([b, []]);
-      g[g.length - 1][1].push(w);
+      g[g.length - 1][1].push(r);
     });
     return g;
-  }, [list, now]);
+  }, [list]);
 
-  const w = orders.find((x) => x.id === sel) ?? list[0];
-  const update = (id, fn) => setOrders((os) => os.map((o) => (o.id === id ? fn({ ...o }) : o)));
-  const log = (o, type, text) => [...o.timeline, { t: now, who: 'jp', type, text }];
-
-  const addComment = () => {
-    if (!comment.trim() || !w) return;
-    update(w.id, (o) => ({ ...o, comments: o.comments + 1, timeline: log(o, 'comment', comment.trim()) }));
-    setComment('');
+  const r = RECORDS.find((x) => x.id === sel) ?? list[0];
+  const counts = { open: RECORDS.filter((x) => x.open).length, closed: RECORDS.filter((x) => !x.open).length };
+  const addNote = (id, text) => {
+    setNotes((all) => {
+      const next = { ...all, [id]: [...(all[id] ?? []), { t: new Date().toISOString(), text }] };
+      localStorage.setItem(notesKey, JSON.stringify(next));
+      return next;
+    });
   };
-  const advance = () => update(w.id, (o) => {
-    if (!o.open) return { ...o, open: true, closed: null, status: o.kind === 'intervencion' ? 'aprobada' : o.status, timeline: log(o, 'open', 'reabrió la orden') };
-    if (o.kind === 'intervencion' && o.status === 'revision') return { ...o, status: 'aprobada', timeline: log(o, 'approve', 'aprobó la intervención') };
-    return { ...o, open: false, closed: now, status: 'cerrada', timeline: log(o, 'close', o.kind === 'intervencion' ? 'cerró la intervención y la registró en el historial de la máquina' : 'marcó la incidencia como resuelta') };
-  });
-  const newOrder = () => {
-    const id = Math.max(...orders.map((o) => o.id)) + 1;
-    setOrders((os) => [{ id, kind: 'incidencia', open: true, title: 'Nueva incidencia', machine: 'BC-101', part: 'motor', labels: ['media'], author: 'jp', assignees: [], created: now, comments: 0, downtime: 0, cost: 0, timeline: [{ t: now, who: 'jp', type: 'open', text: 'Describe qué se observó, dónde y cuándo.' }], checklist: [] }, ...os]);
-    setState('open');
-    setSel(id);
-  };
-
-  const counts = { open: orders.filter((o) => o.open).length, closed: orders.filter((o) => !o.open).length };
 
   return (
     <div className="log">
       <section className="log-list">
         <div className="page-title" style={{ paddingBottom: 12 }}>
           <h1 className="t-display">Registro</h1>
-          <div className="end"><button className="btn green" onClick={newOrder}><Plus size={16} /> Nueva incidencia</button></div>
+          <span className="t-sub" style={{ paddingBottom: 3 }}>{PLANS.length} planes y {ORDERS.length} órdenes de compra</span>
         </div>
         <div className="log-tools">
           <div className="seg">
-            <button className={state === 'open' ? 'on' : ''} onClick={() => setState('open')}>En curso <span className="n">{counts.open}</span></button>
-            <button className={state === 'closed' ? 'on' : ''} onClick={() => setState('closed')}>Cerradas <span className="n">{counts.closed}</span></button>
+            <button className={state === 'open' ? 'on' : ''} onClick={() => setState('open')}>Abiertos <span className="n">{counts.open}</span></button>
+            <button className={state === 'closed' ? 'on' : ''} onClick={() => setState('closed')}>Cerrados <span className="n">{counts.closed}</span></button>
           </div>
           <div className="seg">
-            {[['all', 'Todo'], ['incidencia', 'Incidencias'], ['intervencion', 'Intervenciones']].map(([k, l]) => (
+            {[['all', 'Todo'], ['plan', 'Planes'], ['po', 'Compras']].map(([k, l]) => (
               <button key={k} className={kind === k ? 'on' : ''} onClick={() => setKind(k)}>{l}</button>
             ))}
           </div>
         </div>
         <div className="search" style={{ maxWidth: 'none', marginBottom: 4 }}>
           <Search size={16} />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar por máquina, número o texto" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar por material, equipo, proveedor o número" />
         </div>
         <div className="log-scroll">
           {groups.map(([g, items]) => (
             <div key={g}>
               <div className="log-group">{g}</div>
               {items.map((o) => (
-                <div key={o.id} className={`log-row${w?.id === o.id ? ' on' : ''}`} onClick={() => setSel(o.id)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && setSel(o.id)}>
-                  <i className={`dot ${prioOf(o)}`} title={`Prioridad ${PRIO_TXT[prioOf(o)].toLowerCase()}`} />
+                <div key={o.id} className={`log-row${r?.id === o.id ? ' on' : ''}`} onClick={() => setSel(o.id)} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && setSel(o.id)}>
+                  <i className={`dot ${o.state}`} title={o.status} />
                   <div style={{ minWidth: 0 }}>
                     <div className="ttl">{o.title}</div>
                     <div className="meta">
-                      <span className="kind">{o.kind === 'incidencia' ? 'Incidencia' : 'Intervención'} {o.id}</span>
-                      <span>{o.machine}, {partName(o)?.toLowerCase()}</span>
+                      <span className="kind">{o.kind === 'plan' ? 'Plan' : 'Compra'} {o.id}</span>
+                      <span>{o.material}{findSpare(o.material)?.equipmentId ? `, ${findSpare(o.material).equipmentId}` : ''}</span>
                     </div>
                   </div>
-                  <span className="when">{ago(o.closed ?? o.created, now)}</span>
+                  <span className="when">{o.status}</span>
                 </div>
               ))}
             </div>
           ))}
-          {!list.length && <div className="t-sub" style={{ padding: 24 }}>No hay órdenes con estos filtros.</div>}
+          {list.length > 400 && <div className="t-label" style={{ padding: 12 }}>Mostrando los 400 más recientes. Usa la búsqueda para acotar.</div>}
+          {!list.length && <div className="t-sub" style={{ padding: 24 }}>No hay registros con estos filtros.</div>}
         </div>
       </section>
 
-      {w ? <Detail w={w} orders={orders} now={now} go={go} setSel={setSel} advance={advance} update={update} comment={comment} setComment={setComment} addComment={addComment} /> : <div className="log-detail" />}
+      {r ? <Detail key={r.id} r={r} go={go} setSel={setSel} notes={notes[r.id] ?? []} addNote={addNote} /> : <div className="log-detail" />}
     </div>
   );
 }
 
-function Detail({ w, orders, now, go, setSel, advance, update, comment, setComment, addComment }) {
-  const m = findMachine(w.machine);
-  const stage = stageOf(w);
-  const prio = prioOf(w);
-  const relatedId = w.fixes ?? w.linked;
-  const related = orders.find((o) => o.id === relatedId);
-  const done = w.checklist.filter((c) => c.done).length;
-  const action = !w.open ? 'Reabrir' : w.kind === 'intervencion' ? (w.status === 'revision' ? 'Aprobar intervención' : 'Cerrar y registrar') : 'Marcar como resuelta';
-  const tags = w.labels.filter((l) => !PRIO[l]);
+function Steps({ items }) {
+  return (
+    <div className="steps" aria-label="Progreso">
+      {items.map((s) => <div key={s.label} className={`step${s.done ? ' done' : ''}${s.now ? ' now' : ''}`}><i />{s.label}{s.date && <small>{fmtDate(s.date)}</small>}</div>)}
+    </div>
+  );
+}
+
+function Detail({ r, go, setSel, notes, addNote }) {
+  const [text, setText] = useState('');
+  const spare = findSpare(r.material);
+  const machine = spare?.equipmentId ? findMachine(spare.equipmentId) : null;
+  const x = r.raw;
+  let steps, feed, kv;
+
+  if (r.kind === 'plan') {
+    const pos = ORDERS_BY_PLAN[x.plan_id] ?? [];
+    const closed = x.status !== 'Pendiente';
+    steps = [
+      { label: 'Planificado', date: x.known_from, done: true },
+      { label: 'Programado', date: x.scheduled_on, done: true },
+      { label: closed && !pos.length ? 'Sin compra' : 'Compra', date: pos[0]?.issued_on, done: pos.length > 0 || closed, now: !closed && !pos.length },
+      { label: x.status === 'Cancelado' ? 'Cancelado' : 'Ejecutado', date: x.executed_on ?? x.cancelled_on, done: closed, now: !closed && pos.length > 0 },
+    ];
+    feed = [
+      { t: x.known_from, text: `Se conoce el plan (${x.plan_type.toLowerCase()}): ${num(x.planned_qty)} ${spare?.unit ?? ''} de ${x.material_id}.` },
+      ...pos.map((o) => ({ t: o.issued_on, text: `Se emite ${o.po_id} a ${o.supplier_id} por ${num(o.ordered_qty)}${o.received_on ? `; recibida el ${fmtDate(o.received_on)}` : '; sigue abierta'}.`, po: o.po_id })),
+      { t: x.scheduled_on, text: `Fecha programada.` },
+      x.executed_on && { t: x.executed_on, text: 'Plan ejecutado.' },
+      x.cancelled_on && { t: x.cancelled_on, text: 'Plan cancelado.' },
+    ].filter(Boolean).sort((a, b) => a.t.localeCompare(b.t));
+    kv = (
+      <>
+        <div><dt>Estado</dt><dd><span className="state"><i className={`dot ${r.state}`} />{x.status}</span></dd></div>
+        <div><dt>Tipo</dt><dd>{x.plan_type}</dd></div>
+        <div><dt>Cantidad planificada</dt><dd>{num(x.planned_qty)} {spare?.unit}</dd></div>
+        <div><dt>OC vinculadas</dt><dd>{pos.length ? pos.map((o, i) => <span key={o.po_id}>{i ? ', ' : ''}<button className="link" onClick={() => setSel(o.po_id)}>{o.po_id}</button></span>) : 'Ninguna'}</dd></div>
+        <div><dt>Anticipación</dt><dd>{num(daysBetween(x.known_from, x.scheduled_on))} días</dd><dd><small>Entre que se conoce y la fecha programada</small></dd></div>
+      </>
+    );
+  } else {
+    const delay = x.received_on && x.promised_on ? daysBetween(x.promised_on, x.received_on) : null;
+    const priceVs = spare?.cost && x.unit_price_cop ? x.unit_price_cop / spare.cost - 1 : null;
+    const pastPromise = !x.received_on && x.promised_on && x.promised_on < `${DATA_END}-31`;
+    steps = [
+      { label: 'Emitida', date: x.issued_on, done: true },
+      { label: 'Prometida', date: x.promised_on, done: !!x.received_on, now: !x.received_on },
+      { label: 'Recibida', date: x.received_on, done: !!x.received_on },
+    ];
+    feed = [
+      { t: x.issued_on, text: `${x.origin === 'Reposición' ? 'Reposición' : 'Solicitud planificada'}: ${num(x.ordered_qty)} ${spare?.unit ?? ''} a ${x.supplier_id} por ${money(x.unit_price_cop)} c/u.` },
+      x.promised_on && { t: x.promised_on, text: `Fecha prometida por el proveedor${pastPromise ? ' (vencida al corte de datos)' : ''}.` },
+      x.received_on && { t: x.received_on, text: `Recibidas ${num(x.received_qty)} unidades tras ${num(x.lead_time_days)} días${delay != null ? (delay > 0 ? `, ${delay} días tarde` : delay < 0 ? `, ${-delay} días antes` : ', a tiempo') : ''}.` },
+    ].filter(Boolean).sort((a, b) => a.t.localeCompare(b.t));
+    kv = (
+      <>
+        <div><dt>Estado</dt><dd><span className="state"><i className={`dot ${r.state}`} />{x.status}</span></dd></div>
+        <div><dt>Proveedor</dt><dd><button className="link" onClick={() => go({ page: 'proveedores', supplier: x.supplier_id })}>{x.supplier_id}</button></dd></div>
+        <div><dt>Cantidad</dt><dd>{num(x.ordered_qty)} ordenadas</dd>{x.received_qty != null && <dd><small>{num(x.received_qty)} recibidas</small></dd>}</div>
+        <div><dt>Precio unitario</dt><dd>{money(x.unit_price_cop)}</dd>{priceVs != null && <dd><small>{priceVs >= 0 ? '+' : ''}{num(priceVs * 100, 1)} % frente al costo de catálogo</small></dd>}</div>
+        <div><dt>Lead time real</dt><dd>{x.lead_time_days != null ? `${num(x.lead_time_days)} días` : 'En tránsito'}</dd>{delay != null && <dd><small style={{ color: delay > 0 ? '#c26a00' : undefined }}>{delay > 0 ? `${delay} días de retraso` : 'A tiempo'}</small></dd>}</div>
+        <div><dt>Origen</dt><dd>{x.origin}</dd>{x.plan_id && <dd><button className="link" style={{ fontSize: 12.5 }} onClick={() => setSel(x.plan_id)}>{x.plan_id}</button></dd>}</div>
+        <div><dt>Período</dt><dd>{x.period === 'test' ? 'Prueba (dic 2025 – nov 2026)' : 'Entrenamiento'}</dd></div>
+      </>
+    );
+  }
+
+  const send = () => { if (text.trim()) { addNote(r.id, text.trim()); setText(''); } };
 
   return (
     <section className="log-detail">
       <div className="d-scroll">
-        <div className="t-label">{w.kind === 'incidencia' ? 'Incidencia' : 'Intervención'} {w.id}, abierta {ago(w.created, now)} por {PEOPLE[w.author].name}</div>
-        <h2 className="d-title">{w.title}</h2>
+        <div className="t-label">{r.kind === 'plan' ? 'Plan' : 'Orden de compra'} {r.id} <LabelChip label="OBSERVADO" /></div>
+        <h2 className="d-title">{r.title}</h2>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <button className={`btn ${w.open ? 'green' : ''}`} onClick={advance}>{action}</button>
-          {m && <button className="btn ghost" onClick={() => go({ page: 'maquina', machine: m.id, plant: m.plant, part: w.part })}>{m.tag}, {partName(w)?.toLowerCase()} <ArrowUpRight size={15} /></button>}
+          {spare && <button className="btn ghost" onClick={() => go({ page: 'inventario', spare: spare.code })}>{spare.code}, {spare.name.toLowerCase()} <ArrowUpRight size={15} /></button>}
+          {machine && <button className="btn ghost" onClick={() => go({ page: 'maquina', machine: machine.id, plant: machine.plant })}>{machine.tag}, {machine.name.toLowerCase()} <ArrowUpRight size={15} /></button>}
         </div>
 
-        <div className="steps" aria-label="Progreso">
-          {STAGES.map((s, i) => (
-            <div key={s} className={`step${i < stage ? ' done' : ''}${i === stage ? ' now' : ''}`}><i />{s}</div>
-          ))}
-        </div>
+        <Steps items={steps} />
 
         <div className="d-cols">
           <div>
-            <h3 className="sec-title">Actividad</h3>
+            <h3 className="sec-title">Línea de tiempo <Info title="Línea de tiempo">Fechas tal como vienen en el Excel (hojas {r.kind === 'plan' ? 'Planes y Compras' : 'Compras'}). Las notas de abajo son locales: se guardan solo en este navegador.</Info></h3>
             <div className="feed">
-              {w.timeline.map((e, i) => {
-                const p = PEOPLE[e.who];
-                const isNote = e.type === 'open' || e.type === 'comment';
-                return (
-                  <div key={i} className={`feed-item${isNote ? '' : ' event'}`}>
-                    <span className="av" style={{ background: p.color }}>{p.initials}</span>
-                    <div>
-                      <div className="who"><b>{p.name}</b><span>{ago(e.t, now)}</span></div>
-                      <div className="txt">{e.text}</div>
-                    </div>
+              {feed.map((e, i) => (
+                <div key={i} className="feed-item event">
+                  <span className="av" style={{ background: 'var(--fill)', color: 'var(--ink-2)' }}>{fmtDate(e.t).split(' ')[0]}</span>
+                  <div>
+                    <div className="who"><b>{fmtDate(e.t)}</b></div>
+                    <div className="txt">{e.text}{e.po && <> <button className="link" onClick={() => setSel(e.po)}>Ver</button></>}</div>
                   </div>
-                );
-              })}
-            </div>
-            {w.checklist.length > 0 && (
-              <div style={{ marginTop: 24 }}>
-                <h3 className="sec-title">Tareas <span className="end">{done} de {w.checklist.length}</span></h3>
-                <div className="checks">
-                  {w.checklist.map((c, i) => (
-                    <label key={i} className={`check${c.done ? ' done' : ''}`}>
-                      <input type="checkbox" className="cb" checked={c.done} onChange={() => update(w.id, (o) => ({ ...o, checklist: o.checklist.map((x, j) => (j === i ? { ...x, done: !x.done } : x)) }))} />
-                      <span>{c.t}</span>
-                    </label>
-                  ))}
                 </div>
-              </div>
-            )}
-          </div>
-
-          <dl className="kv" style={{ margin: 0, display: 'grid', gap: 16, alignContent: 'start' }}>
-            <div><dt>Prioridad</dt><dd><span className="state"><i className={`dot ${prio}`} />{PRIO_TXT[prio]}</span></dd></div>
-            {related && (
-              <div>
-                <dt>{w.fixes ? 'Origen' : 'Solución'}</dt>
-                <dd><button className="link" onClick={() => setSel(related.id)}>{related.kind === 'incidencia' ? 'Incidencia' : 'Intervención'} {related.id}</button></dd>
-                <dd><small>{related.title}</small></dd>
-              </div>
-            )}
-            <div>
-              <dt>Responsables</dt>
-              {w.assignees.length
-                ? w.assignees.map((a) => <dd key={a} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}><Avatar person={PEOPLE[a]} />{PEOPLE[a].name}</dd>)
-                : <dd><small>Sin asignar</small></dd>}
+              ))}
+              {notes.map((n, i) => (
+                <div key={`n${i}`} className="feed-item">
+                  <span className="av" style={{ background: '#338ced' }}>Tú</span>
+                  <div>
+                    <div className="who"><b>Nota local</b><span>{fmtDate(n.t.slice(0, 10))}</span></div>
+                    <div className="txt">{n.text}</div>
+                  </div>
+                </div>
+              ))}
             </div>
-            {w.materials?.length > 0 && (
-              <div>
-                <dt>Materiales</dt>
-                {w.materials.map((code) => (
-                  <dd key={code} style={{ marginBottom: 4 }}>
-                    <button className="link" onClick={() => go({ page: 'inventario', spare: code })}>{code}</button>
-                    <div><small>{SPARES.find((s) => s.code === code)?.name}</small></div>
-                  </dd>
-                ))}
-              </div>
-            )}
-            <div><dt>Parada</dt><dd>{w.downtime ? `${w.downtime} h` : 'Sin parada'}</dd></div>
-            <div><dt>Coste</dt><dd>{w.cost ? money(w.cost) : 'Pendiente'}</dd></div>
-            {w.closed && <div><dt>Cerrada</dt><dd>{fmtDate(w.closed)}</dd></div>}
-            {tags.length > 0 && <div><dt>Etiquetas</dt><dd style={{ fontWeight: 450 }}>{tags.join(', ')}</dd></div>}
-          </dl>
+          </div>
+          <dl className="kv" style={{ margin: 0, display: 'grid', gap: 16, alignContent: 'start' }}>{kv}</dl>
         </div>
       </div>
 
       <div className="composer">
-        <textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Añade una nota, una medición o el resultado de una prueba" rows={1}
-          onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) addComment(); }} />
-        <button className="btn dark" onClick={addComment} disabled={!comment.trim()} title="Enviar (Ctrl + Enter)"><Send size={15} /> Enviar</button>
+        <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="Añade una nota local (solo en este navegador)" rows={1}
+          onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); }} />
+        <button className="btn dark" onClick={send} disabled={!text.trim()} title="Guardar (Ctrl + Enter)"><Send size={15} /> Guardar</button>
       </div>
     </section>
   );

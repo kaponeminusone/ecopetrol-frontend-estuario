@@ -1,9 +1,11 @@
-import { createRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, LayoutGrid, X, Pause, Play, PanelRight, Layers, TriangleAlert } from 'lucide-react';
-import { MACHINE_TYPES, isPriority, priorityScore, healthState } from '../data';
-import { MachineView, LocalCanvas } from '../three/Models';
+import { isPriority, priorityScore, liveAlert, livePart } from '../data';
+import { CAUSE_TXT } from '../api/live';
+import { MachineView } from '../three/Models';
+import MachineThumb from '../components/MachineThumb';
 import MachineInfo from '../components/MachineInfo';
-import { State, money } from '../components/ui';
+import { State } from '../components/ui';
 
 const ROTATE_EVERY = 6000;   // ms entre giros del carrusel
 const IDLE_BEFORE = 8000;    // ms sin actividad antes de girar
@@ -18,10 +20,17 @@ const stepBack = (o) => {
   const last = tray.pop();
   return [o[1], o[2], last, o[0], ...tray];
 };
-const hmap = (m) => Object.fromEntries(m.components.map((c) => [c.id, c.health]));
-const urgency = (m) => priorityScore(m) * 1000 + m.health; // menor = más urgente
+// Color de piezas: solo la ligada al repuesto, según su riesgo (o parada simulada). Sin telemetría no hay salud.
+// Salud por pieza para el 3D y las miniaturas: parada > salud en vivo (SIMULACIÓN) > riesgo del repuesto (CALCULADO)
+export const hmap = (m) => {
+  if (m.downSince) return { [livePart(m)]: 20 };
+  if (m.live && m.live.health < 70) return { [livePart(m)]: Math.round(m.live.health) };
+  return m.risk.key === 'crit' ? { [m.linkedPart]: 30 } : m.risk.key === 'warn' ? { [m.linkedPart]: 60 } : {};
+};
+const urgency = (m) => priorityScore(m); // menor = más urgente
+const short = (m) => (m.downSince ? `parada${m.live?.cause ? ' ' + CAUSE_TXT[m.live.cause] : ''}` : m.live && m.live.health < 70 ? `salud ${Math.round(m.live.health)} %` : m.risk.label.toLowerCase());
 
-export default function Planta({ plant, machines, machineId, setMachineId, go, focus, clock, reorg, alarm }) {
+export default function Planta({ plant, machines, machineId, setMachineId, go, focus, clock, reorg, alarm, repair }) {
   const byId = useMemo(() => Object.fromEntries(machines.map((m) => [m.id, m])), [machines]);
   const byUrgency = useCallback((ids) => [...ids].sort((a, b) => urgency(byId[a]) - urgency(byId[b])), [byId]);
 
@@ -126,7 +135,7 @@ export default function Planta({ plant, machines, machineId, setMachineId, go, f
     <div className="planta">
       <div className="planta-head">
         <div className="who">
-          <div className="tag">{center.tag}, {MACHINE_TYPES[center.type].label.toLowerCase()}, {center.area}</div>
+          <div className="tag">{center.tag}, {center.material ? `${center.material.code} ${center.material.name.toLowerCase()}, ` : ''}{center.area}</div>
           <h1 className="t-display">{center.name}</h1>
         </div>
         <State machine={center} />
@@ -137,20 +146,20 @@ export default function Planta({ plant, machines, machineId, setMachineId, go, f
                 className={`prio-alert${ringing ? ' ringing' : ''}`}
                 onClick={() => { alarm.acknowledge(ringing ? undefined : priorities[0].id); setPrioOpen(true); }}
                 aria-expanded={prioOpen}
-                title={ringing ? 'Falla nueva: pulsa para atender' : 'Ver prioridades de reparación'}
+                title={ringing ? 'Parada nueva: pulsa para atender' : 'Ver equipos con prioridad'}
               >
                 <TriangleAlert size={18} strokeWidth={2.4} />
-                {priorities.length} {priorities.length === 1 ? 'prioridad' : 'prioridades'} de reparación
+                {priorities.length} {priorities.length === 1 ? 'equipo' : 'equipos'} con prioridad
                 {ringing && <span className="prio-new">nueva</span>}
               </button>
               {prioOpen && (
                 <div className="popover" style={{ top: 46, right: 0, width: 340 }}>
                   {priorities.map((p) => (
                     <button key={p.id} className={`pop-item${p.id === center.id ? ' on' : ''}`} onClick={() => { pick(p.id); setPrioOpen(false); }}>
-                      <i className={`dot ${p.downSince ? 'down' : 'crit'}`} />
+                      <i className={`dot ${p.downSince ? 'down' : liveAlert(p) ? 'warn' : 'crit'}`} />
                       <div>
                         {p.tag}, {p.name}
-                        <small>{p.downSince ? `Parada, ${money(p.lossPerHour)} por hora` : `${p.worst.name} al ${p.worst.health}%`}</small>
+                        <small>{p.downSince ? `Parada ${p.live?.cause ? CAUSE_TXT[p.live.cause] : ''} (simulación)` : liveAlert(p) ? `Salud ${Math.round(p.live.health)} % (simulación)` : `${p.material?.code ?? ''}: ${p.risk.reason}`}</small>
                       </div>
                     </button>
                   ))}
@@ -219,7 +228,7 @@ export default function Planta({ plant, machines, machineId, setMachineId, go, f
             pinned={pinned}
             onPin={() => { setPinned((v) => !v); setInfoOpen(true); }}
             onClose={pinned ? undefined : () => setInfoOpen(false)}
-            onPickCascade={(id) => (byId[id] ? pick(id) : go({ page: 'maquina', machine: id }))}
+            onRepair={repair}
           />
         )}
       </div>
@@ -229,12 +238,12 @@ export default function Planta({ plant, machines, machineId, setMachineId, go, f
           {tray.map((m) => {
             const prio = isPriority(m);
             return (
-              <button key={m.id} className={`tray-item enter${prio ? ' prio' : ''}`} onClick={() => pick(m.id)} onDoubleClick={() => openDespiece(m.id)} title={`${m.name}. Doble clic para el despiece`}>
-                <div className="view-box"><MachineView className="view" type={m.type} id={m.id} health={hmap(m)} liveShadow={false} margin={1.05} /></div>
+              <button key={m.id} className={`tray-item enter${prio ? ' prio' : ''}`} onClick={() => pick(m.id)} onDoubleClick={() => openDespiece(m.id)} title={`${m.tag} ${m.name}. Doble clic para el despiece`}>
+                <div className="view-box"><MachineThumb type={m.type} health={hmap(m)} /></div>
                 <div className="name">{m.name}</div>
                 <div className="sub">
-                  {prio ? <TriangleAlert size={12} className="blink" style={{ color: 'var(--crit)' }} /> : <i className={`dot ${healthState(m.health).key}`} />}
-                  {m.tag}, {m.downSince ? 'parada' : `${m.health}%`}
+                  {prio ? <TriangleAlert size={12} className="blink" style={{ color: 'var(--crit)' }} /> : <i className={`dot ${m.risk.key}`} />}
+                  {m.tag}, {short(m)}
                 </div>
               </button>
             );
@@ -252,42 +261,32 @@ export default function Planta({ plant, machines, machineId, setMachineId, go, f
 }
 
 function MachineDrawer({ machines, center, onPick, onOpen, onClose }) {
-  const rootRef = useRef();
-  const refs = useMemo(() => Object.fromEntries(machines.map((m) => [m.id, createRef()])), [machines]);
-  const [ready, setReady] = useState(false);
-  useEffect(() => { setReady(true); }, []);
-  const attention = machines.filter((m) => isPriority(m) || m.health < 70).sort((a, b) => urgency(a) - urgency(b));
+  const attention = machines.filter((m) => isPriority(m) || m.risk.key === 'warn').sort((a, b) => urgency(a) - urgency(b));
   const rest = machines.filter((m) => !attention.includes(m));
 
   const item = (m) => (
     <button key={m.id} className="drawer-item" onClick={() => onPick(m.id)} onDoubleClick={() => onOpen(m.id)} style={m.id === center ? { background: 'rgba(255,255,255,.7)' } : undefined}>
-      <div className="view-box" ref={refs[m.id]} />
+      <div className="view-box"><MachineThumb type={m.type} health={hmap(m)} /></div>
       <div className="name">{m.name}</div>
-      <div className="sub"><i className={`dot ${m.downSince ? 'down' : healthState(m.health).key}`} />{m.tag}, {m.downSince ? 'parada' : `${m.health}%`}</div>
+      <div className="sub"><i className={`dot ${m.downSince ? 'down' : m.risk.key}`} />{m.tag}, {short(m)}</div>
     </button>
   );
 
   return (
-    <div className="drawer" ref={rootRef} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="drawer" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="drawer-head">
-        <h2 className="t-title">Todas las máquinas</h2>
-        <span className="t-sub">{machines.length} en esta planta</span>
+        <h2 className="t-title">Todos los equipos</h2>
+        <span className="t-sub">{machines.length} en este grupo</span>
         <div className="end"><button className="icon-btn" onClick={onClose} aria-label="Cerrar"><X size={18} /></button></div>
       </div>
       <div className="drawer-body">
         <div className="drawer-grid">
           {attention.length > 0 && <div className="drawer-group">Requieren atención</div>}
           {attention.map(item)}
-          <div className="drawer-group">En buen estado</div>
+          <div className="drawer-group">Sin acción urgente</div>
           {rest.map(item)}
         </div>
       </div>
-      {ready && (
-        <LocalCanvas
-          eventSource={rootRef}
-          items={machines.map((m) => ({ key: m.id, track: refs[m.id], scene: { type: m.type, id: m.id, health: hmap(m), liveShadow: false, margin: 1.05 } }))}
-        />
-      )}
     </div>
   );
 }

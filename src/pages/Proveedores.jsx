@@ -1,60 +1,86 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Search, X, ArrowUp, ArrowDown, ArrowUpRight } from 'lucide-react';
-import { SUPPLIERS_INFO, SPARES, SCORE_WEIGHTS, REFINERY_SITE, MACHINE_TYPES, findSupplier, scoreState } from '../data';
-import { money, Meter, STATE_COLOR } from '../components/ui';
+import { Search, X, ArrowUp, ArrowDown, ArrowUpRight, MapPin } from 'lucide-react';
+import { SUPPLIERS_INFO, SPARES, SCORE_WEIGHTS, SUPPLIER_SCORE_DEF, REFINERY_SITE, findSupplier, findSpare, scoreState, ORDERS, ACTION_TXT } from '../data';
+import { useApi } from '../api/hooks';
+import { money, cop, num, pct, fmtDate, Meter, STATE_COLOR, LabelChip } from '../components/ui';
 import Info from '../components/Info';
 
-const norm = (s) => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
-const pct = (v, d = 0) => `${(v * 100).toLocaleString('es-ES', { maximumFractionDigits: d, minimumFractionDigits: d })} %`;
-const num = (v, d = 0) => v.toLocaleString('es-ES', { maximumFractionDigits: d, minimumFractionDigits: d });
+/* Proveedores PV-01…PV-12 con cifras calculadas de las 411 OC del Excel (hoja Compras).
+   El Excel no trae ubicación: la ciudad se puede asignar a mano y queda rotulada HIPOTÉTICO. */
+
+const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+// Diferencia relativa con signo, sin «-0,0 %»
+const signedPct = (v) => { if (v == null) return '—'; const r = Math.round(v * 1000) / 10; return `${r > 0 ? '+' : r < 0 ? '−' : ''}${num(Math.abs(r), 1)} %`; };
 const km = (v) => (v < 20 ? `${num(v, 1)} km` : `${num(Math.round(v))} km`);
-const partName = (type, part) => MACHINE_TYPES[type]?.parts.find((p) => p.id === part)?.name ?? part;
+
+// Ciudades para el supuesto de ubicación (coordenadas geográficas reales de cada ciudad)
+const CITIES = {
+  Cartagena: [10.391, -75.479], Barranquilla: [10.964, -74.796], 'Santa Marta': [11.241, -74.205], Sincelejo: [9.305, -75.397],
+  Montería: [8.748, -75.881], Bucaramanga: [7.119, -73.123], Barrancabermeja: [7.065, -73.854], Cúcuta: [7.894, -72.508],
+  Medellín: [6.244, -75.581], Bogotá: [4.711, -74.072], Cali: [3.452, -76.532], Houston: [29.76, -95.37],
+};
+function haversineKm(a, b) {
+  const R = 6371, rad = Math.PI / 180;
+  const dLat = (b[0] - a[0]) * rad, dLon = (b[1] - a[1]) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function bearingDeg(a, b) {
+  const rad = Math.PI / 180;
+  const y = Math.sin((b[1] - a[1]) * rad) * Math.cos(b[0] * rad);
+  const x = Math.cos(a[0] * rad) * Math.sin(b[0] * rad) - Math.sin(a[0] * rad) * Math.cos(b[0] * rad) * Math.cos((b[1] - a[1]) * rad);
+  return ((Math.atan2(y, x) / rad) + 360) % 360;
+}
+const SITE = [REFINERY_SITE.lat, REFINERY_SITE.lon];
+const CITY_KEY = 'rdop-supplier-city-v1';
+const loadCities = () => { try { return JSON.parse(localStorage.getItem(CITY_KEY) || '{}'); } catch { return {}; } };
+const geo = (city) => {
+  if (!city || !CITIES[city]) return null;
+  const d = haversineKm(SITE, CITIES[city]);
+  return { city, distanceKm: d, roadKm: d * 1.3, bearing: bearingDeg(SITE, CITIES[city]) };
+};
 
 const SORTS = [
-  { id: 'score', label: 'Puntuación', get: (s) => -s.score },
+  { id: 'score', label: 'Puntuación', get: (s) => -(s.score ?? -1) },
   { id: 'lead', label: 'Plazo', get: (s) => s.leadP50 ?? Infinity },
-  { id: 'distance', label: 'Cercanía', get: (s) => s.distanceKm },
-  { id: 'price', label: 'Precio', get: (s) => s.priceIndex },
+  { id: 'onTime', label: 'Cumplimiento', get: (s) => -(s.onTime ?? -1) },
+  { id: 'price', label: 'Precio', get: (s) => s.priceVs ?? Infinity },
 ];
-const KINDS = ['Fabricante', 'Distribuidor', 'Servicio técnico'];
-const RANK = [...SUPPLIERS_INFO].sort((a, b) => b.score - a.score).map((s) => s.id);
-
-// Ahorro si cada referencia se comprara al mejor precio cotizado (por unidad)
-const SAVINGS = SPARES.reduce((acc, s) => {
-  const habitual = s.quotes.find((q) => q.primary);
-  const best = Math.min(...s.quotes.map((q) => q.price));
-  if (habitual && best < habitual.price) { acc.value += habitual.price - best; acc.n += 1; }
-  return acc;
-}, { value: 0, n: 0 });
+const FAMILIES = [...new Set(SUPPLIERS_INFO.flatMap((s) => s.families))].sort();
+const RANK = [...SUPPLIERS_INFO].sort((a, b) => (b.score ?? -1) - (a.score ?? -1)).map((s) => s.id);
+const ORDERS_BY_SUP = ORDERS.reduce((acc, o) => ((acc[o.supplier_id] ??= []).push(o), acc), {});
+const PART_LABEL = { lead_time: 'Plazo P50', on_time: 'Entregas a tiempo', delay: 'Retraso mediano', price: 'Precio vs. catálogo' };
 
 /* Anillo de puntuación (0–100) */
 function ScoreRing({ value, size = 40, stroke = 4.5, label = true }) {
   const r = (size - stroke) / 2;
   const c = 2 * Math.PI * r;
   const st = scoreState(value);
+  const v = value ?? 0;
   return (
-    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="score-ring" aria-label={`Puntuación ${value} de 100`}>
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} className="score-ring" aria-label={`Puntuación ${num(v)} de 100`}>
       <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#efeff3" strokeWidth={stroke} />
       <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={STATE_COLOR[st.key]} strokeWidth={stroke} strokeLinecap="round"
-        strokeDasharray={`${(value / 100) * c} ${c}`} transform={`rotate(-90 ${size / 2} ${size / 2})`} />
-      {label && <text x="50%" y="50%" dominantBaseline="central" textAnchor="middle" fontSize={size * 0.3} fontWeight="650" fill="var(--ink)">{value}</text>}
+        strokeDasharray={`${(v / 100) * c} ${c}`} transform={`rotate(-90 ${size / 2} ${size / 2})`} />
+      {label && <text x="50%" y="50%" dominantBaseline="central" textAnchor="middle" fontSize={size * 0.3} fontWeight="650" fill="var(--ink)">{value == null ? '—' : num(value)}</text>}
     </svg>
   );
 }
 
-/* Mapa de cercanía: la refinería al centro, cada proveedor según rumbo y distancia (escala logarítmica) */
-function ProximityMap({ active, onPick }) {
+/* Mapa de cercanía (HIPOTÉTICO): solo proveedores con ciudad asignada */
+function ProximityMap({ active, onPick, cities }) {
   const W = 356, H = 220, cx = W / 2, cy = H / 2 + 4, R = 98;
   const maxKm = 1000;
-  const rOf = (d) => (Math.log10(1 + d) / Math.log10(1 + maxKm)) * R;
-  const placed = SUPPLIERS_INFO.map((s, i) => {
-    const same = SUPPLIERS_INFO.filter((o, j) => j < i && Math.abs(o.distanceKm - s.distanceKm) < 15 && Math.abs(o.bearing - s.bearing) < 8).length;
-    const a = ((s.bearing + same * 9) * Math.PI) / 180;
-    const r = rOf(s.distanceKm);
-    return { s, x: cx + r * Math.sin(a), y: cy - r * Math.cos(a) };
+  const rOf = (d) => (Math.log10(1 + Math.min(d, 4000)) / Math.log10(1 + maxKm)) * R;
+  const located = SUPPLIERS_INFO.map((s) => ({ s, g: geo(cities[s.id]) })).filter((x) => x.g);
+  const placed = located.map(({ s, g }, i) => {
+    const same = located.filter((o, j) => j < i && o.g.city === g.city).length;
+    const a = ((g.bearing + same * 12) * Math.PI) / 180;
+    const r = rOf(g.distanceKm) + same * 4;
+    return { s, g, x: cx + r * Math.sin(a), y: cy - r * Math.cos(a) };
   });
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="prox-map" role="img" aria-label="Distancia de los proveedores a la refinería">
+    <svg viewBox={`0 0 ${W} ${H}`} className="prox-map" role="img" aria-label="Distancia supuesta de los proveedores a la refinería">
       {[10, 100, 1000].map((d) => (
         <g key={d}>
           <circle cx={cx} cy={cy} r={rOf(d)} fill="none" stroke="#e5e5ea" strokeDasharray={d === 1000 ? '0' : '3 4'} />
@@ -62,104 +88,121 @@ function ProximityMap({ active, onPick }) {
         </g>
       ))}
       <text x={cx} y={14} fontSize="10.5" fill="var(--ink-3)" textAnchor="middle">N</text>
-      {placed.map(({ s, x, y }) => {
+      {placed.map(({ s, g, x, y }) => {
         const on = s.id === active;
         return (
           <g key={s.id} className={`prox-pt${on ? ' on' : ''}`} onClick={() => onPick(s.id)}>
+            <title>{`${s.id}: ${g.city}`}</title>
             <line x1={cx} y1={cy} x2={x} y2={y} stroke={on ? 'var(--ink)' : 'transparent'} strokeWidth="1.2" strokeDasharray="2 3" />
             <circle cx={x} cy={y} r={on ? 6 : 4.5} fill={on ? 'var(--ink)' : '#c7c7cc'} stroke="#fff" strokeWidth="2" />
-            {on && <text x={x} y={y - 11} fontSize="11.5" fontWeight="600" textAnchor="middle" fill="var(--ink)">{s.city}</text>}
+            {on && <text x={x} y={y - 11} fontSize="11.5" fontWeight="600" textAnchor="middle" fill="var(--ink)">{g.city}</text>}
           </g>
         );
       })}
       <circle cx={cx} cy={cy} r="7" fill="var(--data-green)" stroke="#fff" strokeWidth="2.5" />
       <text x={cx} y={cy + 20} fontSize="11" textAnchor="middle" fill="var(--ink-2)">Refinería</text>
+      {!placed.length && <text x={cx} y={H - 10} fontSize="11" textAnchor="middle" fill="var(--ink-3)">Asigna una ciudad para ubicar al proveedor</text>}
     </svg>
   );
 }
 
-/* Comparativa de precios de una referencia entre proveedores */
-function PriceCompare({ code, setCode, go, active }) {
-  const spare = SPARES.find((s) => s.code === code) ?? SPARES[0];
-  const quotes = [...spare.quotes].sort((a, b) => a.price - b.price);
-  const best = quotes[0].price;
-  const fastest = Math.min(...quotes.map((q) => q.lead));
-  const habitual = spare.quotes.find((q) => q.primary);
-  const saving = habitual.price - best;
-  const options = [...SPARES].sort((a, b) => b.quotes.length - a.quotes.length || a.code.localeCompare(b.code));
+/* Precios: lo pagado en cada OC frente al costo de catálogo (OBSERVADO) y alternativos de la familia (HIPOTÉTICO) */
+function PriceCompare({ code, setCode, go, active, onPickSupplier }) {
+  const spare = findSpare(code) ?? SPARES[0];
+  const pos = spare.orders;
+  const { data: alt } = useApi(`/api/materials/${spare.code}/suppliers`);
+  const options = SPARES.filter((s) => s.supplier === active || s.orders.some((o) => o.supplier_id === active));
+  const maxP = Math.max(spare.cost ?? 0, ...pos.map((o) => o.unit_price_cop ?? 0), 1);
   return (
     <section className="sec compare">
-      <h3 className="sec-title">Comparativa de precios
-        <Info title="Comparativa de precios">Precio unitario y plazo cotizados por cada proveedor que ofrece la referencia. El habitual es el que compra hoy la planta; el alternativo es la segunda fuente aprobada.</Info>
-        <span className="end">{spare.quotes.length > 1 ? `${spare.quotes.length} cotizaciones` : 'Proveedor único'}</span>
+      <h3 className="sec-title">Precio pagado por OC
+        <Info title="Precio pagado por OC">Cada fila es una orden de compra real del material (hoja Compras): precio unitario pagado y su diferencia con el costo de referencia del catálogo. En el Excel cada material se compró siempre al mismo proveedor, así que no hay cotizaciones de otros proveedores para comparar.</Info>
+        <span className="end">{pos.length} OC</span>
       </h3>
-      <select className="select-mini cmp-select" value={spare.code} onChange={(e) => setCode(e.target.value)} aria-label="Referencia">
-        {options.map((s) => <option key={s.code} value={s.code}>{s.code} {s.name}{s.quotes.length > 1 ? '' : ' (única)'}</option>)}
+      <select className="select-mini cmp-select" value={spare.code} onChange={(e) => setCode(e.target.value)} aria-label="Material">
+        {(options.length ? options : SPARES).map((s) => <option key={s.code} value={s.code}>{s.code} {s.name}</option>)}
       </select>
+      <div className="cmp-ref">Costo de catálogo <b>{money(spare.cost)}</b> por {spare.unit}</div>
       <div className="cmp-rows">
-        {quotes.map((q) => {
-          const sup = findSupplier(q.supplier);
-          const diff = q.price / best - 1;
+        {pos.length === 0 && <div className="t-label" style={{ padding: '8px 0' }}>Sin órdenes de compra para este material.</div>}
+        {[...pos].reverse().slice(0, 8).map((o) => {
+          const diff = spare.cost ? o.unit_price_cop / spare.cost - 1 : null;
           return (
-            <div key={q.supplier} className={`cmp-row${sup?.id === active ? ' on' : ''}`}>
+            <div key={o.po_id} className="cmp-row">
               <div className="who">
-                <b>{q.supplier}</b>
-                <span className="tags">
-                  {q.primary && <i className="tg">Habitual</i>}
-                  {quotes.length > 1 && q.price === best && <i className="tg good">Mejor precio</i>}
-                  {quotes.length > 1 && q.lead === fastest && <i className="tg">Más rápido</i>}
-                </span>
+                <b>{o.po_id} <span style={{ fontWeight: 450, color: 'var(--ink-2)' }}>· {o.supplier_id}</span></b>
+                <span className="t-label">{fmtDate(o.issued_on)}, {num(o.ordered_qty)} {spare.unit}{o.status === 'Abierta' ? ', abierta' : ''}</span>
               </div>
               <div className="cmp-num">
-                <b className="num">{money(q.price)}</b>
-                {quotes.length > 1 && <small className={`num ${diff > 0 ? 'bad' : 'good'}`}>{diff > 0 ? `+${pct(diff, diff < 0.1 ? 1 : 0)}` : 'el menor'}</small>}
+                <b className="num">{money(o.unit_price_cop)}</b>
+                {diff != null && <small className={`num ${diff > 0 ? 'bad' : 'good'}`}>{diff > 0 ? '+' : ''}{num(diff * 100, 1)} %</small>}
               </div>
-              <span className="num lead">{q.lead} d</span>
+              <span className="price-bar" title="Precio relativo"><i style={{ width: `${(o.unit_price_cop / maxP) * 100}%` }} /></span>
             </div>
           );
         })}
       </div>
+
+      <h3 className="sec-title" style={{ marginTop: 18 }}>Proveedores alternativos <LabelChip label="HIPOTÉTICO" />
+        <Info title="Proveedores alternativos">Proveedores que ya surtieron la misma familia ({spare.family}) en la hoja Compras: candidatos si el habitual no tiene el material. Su lead time es el que tuvieron en esa familia. El Excel no dice si pueden surtir este material ni a qué precio, por eso el precio queda como no disponible.</Info>
+      </h3>
+      <div className="cmp-rows">
+        {alt && [alt.habitual, ...alt.alternatives.slice(0, 4)].map((a) => (
+          <button key={a.supplier_id} className={`cmp-row${a.supplier_id === active ? ' on' : ''}`} onClick={() => onPickSupplier(a.supplier_id)} title={a.note}>
+            <div className="who">
+              <b>{a.supplier_id}</b>
+              <span className="tags">{a.role === 'habitual' ? <i className="tg">Habitual</i> : <i className="tg">{num(a.family_orders)} OC en la familia</i>}</span>
+            </div>
+            <div className="cmp-num">
+              <b className="num">{a.lead_time_p50_days != null ? `${num(a.lead_time_p50_days)} d` : '—'}</b>
+              <small className="num">P90 {a.lead_time_p90_days != null ? `${num(a.lead_time_p90_days)} d` : '—'}</small>
+            </div>
+            <span className="num lead">{a.score != null ? num(a.score) : '—'}</span>
+          </button>
+        ))}
+        {!alt && <div className="t-label">Cargando…</div>}
+      </div>
       <div className="cmp-foot">
-        {saving > 0
-          ? <span>Cambiar a <b>{quotes[0].supplier}</b> ahorra <b>{money(saving)}</b> por unidad ({pct(saving / habitual.price)}){quotes[0].lead > habitual.lead ? `, con ${quotes[0].lead - habitual.lead} días más de espera` : ''}.</span>
-          : <span>El proveedor habitual ya ofrece el mejor precio.</span>}
-        <button className="link" onClick={() => go({ page: 'inventario', spare: spare.code })}>Ver en inventario <ArrowUpRight size={13} /></button>
+        <span>Lead time P50 y P90; a la derecha, la puntuación del proveedor. Precio alternativo: no disponible.</span>
+        <button className="link" onClick={() => go({ page: 'inventario', spare: spare.code })}>Ver {spare.code} en inventario <ArrowUpRight size={13} /></button>
       </div>
     </section>
   );
 }
 
-function SupplierSheet({ s, go, tab, setTab, code, setCode, onPickSupplier }) {
+function SupplierSheet({ s, go, tab, setTab, code, setCode, onPickSupplier, cities, setCity }) {
   const st = scoreState(s.score);
   const rank = RANK.indexOf(s.id) + 1;
+  const g = geo(cities[s.id]);
+  const mats = SPARES.filter((x) => x.supplier === s.id);
   return (
     <aside className="sheet docked prov-sheet" aria-label={`Ficha de ${s.name}`}>
       <div className="sheet-head">
         <div className="titles">
-          <div className="tag">{s.kind}, {s.category.toLowerCase()}</div>
+          <div className="tag">Proveedor, {s.families.join(', ').toLowerCase()}</div>
           <h2>{s.name}</h2>
           <span className="state"><i className={`dot ${st.key}`} />{st.label}</span>
           <div className="seg prov-tabs" role="tablist" aria-label="Vista">
             <button role="tab" aria-selected={tab === 'ficha'} className={tab === 'ficha' ? 'on' : ''} onClick={() => setTab('ficha')}>Ficha</button>
-            <button role="tab" aria-selected={tab === 'precios'} className={tab === 'precios' ? 'on' : ''} onClick={() => setTab('precios')}>Comparar precios</button>
+            <button role="tab" aria-selected={tab === 'precios'} className={tab === 'precios' ? 'on' : ''} onClick={() => setTab('precios')}>Precios y alternativos</button>
           </div>
         </div>
       </div>
       <div className="sheet-body" key={tab}>
-        {tab === 'precios' ? <PriceCompare code={code} setCode={setCode} go={go} active={s.id} /> : <>
+        {tab === 'precios' ? <PriceCompare code={code} setCode={setCode} go={go} active={s.id} onPickSupplier={onPickSupplier} /> : <>
         <section className="sec">
-          <h3 className="sec-title">Puntuación general
-            <Info title="Cómo se calcula">Promedio ponderado de cinco criterios en escala 0–100: plazo de entrega típico (30 %), entregas a tiempo (25 %), precio frente a la mejor cotización (20 %), calidad de lo recibido (15 %) y cercanía por carretera (10 %).</Info>
-            <span className="end">#{rank} de {SUPPLIERS_INFO.length}</span>
+          <h3 className="sec-title">Puntuación general <LabelChip label="CALCULADO" />
+            <Info title="Cómo se calcula">{SUPPLIER_SCORE_DEF}.</Info>
+            <span className="end">{rank ? `#${rank} de ${SUPPLIERS_INFO.length}` : ''}</span>
           </h3>
           <div className="score-block">
             <ScoreRing value={s.score} size={84} stroke={7} />
             <div className="score-parts">
               {SCORE_WEIGHTS.map((c) => (
-                <div key={c.id} className="sp-row">
-                  <span>{c.label} <small>{Math.round(c.w * 100)} %</small></span>
-                  <Meter value={Math.round(s.parts[c.id])} width={72} />
-                  <b className="num">{Math.round(s.parts[c.id])}</b>
+                <div key={c.id} className="sp-row" title={PART_LABEL[c.id]}>
+                  <span>{c.label} <small>{num(c.w * 100)} %</small></span>
+                  <Meter value={s.parts[c.id] == null ? 0 : Math.round(s.parts[c.id])} width={72} />
+                  <b className="num">{s.parts[c.id] == null ? '—' : Math.round(s.parts[c.id])}</b>
                 </div>
               ))}
             </div>
@@ -167,53 +210,67 @@ function SupplierSheet({ s, go, tab, setTab, code, setCode, onPickSupplier }) {
         </section>
 
         <section className="sec">
-          <h3 className="sec-title">Tiempos de espera</h3>
+          <h3 className="sec-title">Tiempos de espera <Info title="Tiempos de espera">De las OC recibidas: lead time = recepción − emisión; a tiempo = recibida en o antes de la fecha prometida; retraso = recepción − fecha prometida (mediana; negativo es antes).</Info></h3>
           <dl className="kv-grid kv" style={{ margin: 0 }}>
-            <div><dt>Plazo típico</dt><dd>{s.leadP50 != null ? `${num(s.leadP50, s.leadP50 % 1 ? 1 : 0)} días` : '—'}</dd><dd><small>mediana de sus referencias</small></dd></div>
-            <div><dt>Peor caso</dt><dd>{s.leadP90 != null ? `${s.leadP90} días` : '—'}</dd><dd><small>percentil 90</small></dd></div>
-            <div><dt>Entregas a tiempo</dt><dd>{pct(s.onTime)}</dd><dd><small>retraso medio {num(s.delayDays, 1)} días</small></dd></div>
-            <div><dt>Respuesta a cotización</dt><dd>{s.responseHours} h</dd><dd><small>{s.orders12m} pedidos en 12 meses</small></dd></div>
+            <div><dt>Plazo típico</dt><dd>{s.leadP50 != null ? `${num(s.leadP50, s.leadP50 % 1 ? 1 : 0)} días` : '—'}</dd><dd><small>P50 de {s.ordersReceived} OC recibidas</small></dd></div>
+            <div><dt>Peor caso</dt><dd>{s.leadP90 != null ? `${num(s.leadP90)} días` : '—'}</dd><dd><small>percentil 90</small></dd></div>
+            <div><dt>Entregas a tiempo</dt><dd>{pct(s.onTime)}</dd><dd><small>retraso mediano {num(s.delay, 1)} días</small></dd></div>
+            <div><dt>Órdenes</dt><dd>{s.orders}</dd><dd><small>{s.ordersOpen ? `${s.ordersOpen} abiertas${s.nextPromised ? `, próxima ${fmtDate(s.nextPromised)}` : ''}` : 'ninguna abierta'}</small></dd></div>
+            <div><dt>Precio vs. catálogo</dt><dd>{signedPct(s.priceVs)}</dd><dd><small>mediana de lo pagado</small></dd></div>
+            <div><dt>Compras totales</dt><dd>{cop(s.spend)}</dd><dd><small>{fmtDate(s.firstOrder)} – {fmtDate(s.lastOrder)}</small></dd></div>
           </dl>
         </section>
 
         <section className="sec">
-          <h3 className="sec-title">Ubicación y distancia</h3>
+          <h3 className="sec-title">Plazo por familia</h3>
+          <div className="fam-rows">
+            {s.byFamily.map((f) => (
+              <div key={f.family} className="fam-row">
+                <span>{f.family}</span><small>{f.orders} OC</small>
+                <b className="num">{f.lead_time_p50_days != null ? `${num(f.lead_time_p50_days)} d` : '—'}</b>
+                <small className="num">P90 {f.lead_time_p90_days != null ? `${num(f.lead_time_p90_days)} d` : '—'}</small>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="sec">
+          <h3 className="sec-title">Ubicación y distancia {g && <LabelChip label="HIPOTÉTICO" />}
+            <Info title="Ubicación">El Excel no trae la ubicación de los proveedores (sus ids están anonimizados). Puedes asignar una ciudad como supuesto para estimar la distancia por carretera (línea recta × 1,3); queda guardada solo en este navegador y rotulada HIPOTÉTICO.</Info>
+          </h3>
           <dl className="kv-grid kv" style={{ margin: '0 0 8px' }}>
-            <div><dt>Sede</dt><dd>{s.city}</dd><dd><small>{s.zone}</small></dd></div>
-            <div><dt>Distancia a la refinería</dt><dd>{km(s.roadKm)} <small>por carretera</small></dd><dd><small>{km(s.distanceKm)} en línea recta, ≈ {s.transitHours < 1 ? `${Math.max(10, Math.round(s.transitHours * 60))} min` : `${num(s.transitHours, 1)} h`} de tránsito</small></dd></div>
+            <div>
+              <dt>Sede</dt>
+              <dd>
+                <select className="select-mini" value={cities[s.id] ?? ''} onChange={(e) => setCity(s.id, e.target.value || null)} aria-label="Ciudad supuesta">
+                  <option value="">No disponible en los datos</option>
+                  {Object.keys(CITIES).map((c) => <option key={c} value={c}>{c} (supuesto)</option>)}
+                </select>
+              </dd>
+            </div>
+            <div><dt>Distancia a la refinería</dt>{g ? <><dd>{km(g.roadKm)} <small>por carretera</small></dd><dd><small>{km(g.distanceKm)} en línea recta</small></dd></> : <dd className="m-null"><MapPin size={12} /> Sin ubicación</dd>}</div>
           </dl>
-          <ProximityMap active={s.id} onPick={onPickSupplier} />
+          <ProximityMap active={s.id} onPick={onPickSupplier} cities={cities} />
         </section>
 
         <section className="sec">
-          <h3 className="sec-title">Materiales que ofrece <span className="end">{s.offers.length}</span></h3>
+          <h3 className="sec-title">Materiales que surte <span className="end">{mats.length}</span></h3>
           <div className="offers">
-            {s.offers.map((o) => {
-              const diff = o.price / o.best - 1;
-              const alt = o.others[0];
-              return (
-                <button key={o.spare} className="offer" onClick={() => { setCode(o.spare); setTab('precios'); }} title="Comparar precios">
-                  <div className="o-main">
-                    <b>{o.name}</b>
-                    <small>{o.spare}, {partName(o.type, o.part).toLowerCase()} · {o.primary ? 'habitual' : 'alternativo'}</small>
-                  </div>
-                  <div className="o-num">
-                    <b className="num">{money(o.price)}</b>
-                    <small className="num">{o.lead} días</small>
-                  </div>
-                  <div className={`o-cmp ${!o.compared ? '' : diff <= 0 ? 'good' : 'bad'}`}>
-                    {!o.compared ? 'Único' : diff <= 0 ? 'Mejor precio' : `+${pct(diff, diff < 0.1 ? 1 : 0)} vs ${alt?.supplier.split(' ')[0]}`}
-                  </div>
-                </button>
-              );
-            })}
+            {mats.map((o) => (
+              <button key={o.code} className="offer" onClick={() => { setCode(o.code); setTab('precios'); }} title="Ver precios pagados">
+                <div className="o-main">
+                  <b>{o.name}</b>
+                  <small>{o.code}, clase {o.cls}{o.equipmentId ? `, ${o.equipmentId}` : ''}</small>
+                </div>
+                <div className="o-num">
+                  <b className="num">{money(o.cost)}</b>
+                  <small className="num">{o.lead != null ? `${num(o.lead)} días` : '—'}</small>
+                </div>
+                <div className={`o-cmp ${o.action === 'order' ? 'bad' : ''}`}>{o.action ? ACTION_TXT[o.action] : 'Sin datos'}</div>
+              </button>
+            ))}
           </div>
           <button className="link" style={{ marginTop: 10, fontSize: 13 }} onClick={() => go({ page: 'inventario' })}>Ir al inventario <ArrowUpRight size={13} /></button>
-        </section>
-
-        <section className="sec">
-          <h3 className="sec-title">Certificaciones</h3>
-          <div className="chips">{s.certs.map((c) => <span key={c} className="chip" style={{ background: 'var(--fill)', cursor: 'default' }}>{c}</span>)}</div>
         </section>
         </>}
       </div>
@@ -224,13 +281,14 @@ function SupplierSheet({ s, go, tab, setTab, code, setCode, onPickSupplier }) {
 export default function Proveedores({ go, focus }) {
   const [q, setQ] = useState('');
   const [sort, setSort] = useState({ id: 'score', dir: 1 });
-  const [kind, setKind] = useState('');
-  const [active, setActive] = useState(focus.supplier ?? RANK[0]);
+  const [family, setFamily] = useState('');
+  const [active, setActive] = useState(findSupplier(focus.supplier) ? focus.supplier : RANK[0]);
   const [code, setCode] = useState(null);
   const [tab, setTab] = useState('ficha');
+  const [cities, setCities] = useState(loadCities);
   const searchRef = useRef();
 
-  useEffect(() => { if (focus.supplier) setActive(focus.supplier); }, [focus.supplier]);
+  useEffect(() => { if (findSupplier(focus.supplier)) setActive(focus.supplier); }, [focus.supplier]);
   useEffect(() => {
     const k = (e) => {
       if (e.key === 'f' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) && !e.ctrlKey) { e.preventDefault(); searchRef.current?.focus(); }
@@ -243,33 +301,37 @@ export default function Proveedores({ go, focus }) {
     const tokens = norm(q).split(/\s+/).filter(Boolean);
     const by = SORTS.find((x) => x.id === sort.id);
     return SUPPLIERS_INFO
-      .filter((s) => (!kind || s.kind === kind) && tokens.every((t) => norm([s.name, s.category, s.city, s.zone, ...s.offers.map((o) => `${o.spare} ${o.name}`)].join(' ')).includes(t)))
+      .filter((s) => (!family || s.families.includes(family)) && tokens.every((t) => norm([s.id, ...s.families, ...s.materials, ...s.materials.map((m) => findSpare(m)?.name)].join(' ')).includes(t)))
       .sort((a, b) => (by.get(a) - by.get(b)) * sort.dir);
-  }, [q, sort, kind]);
+  }, [q, sort, family]);
 
   const current = findSupplier(active) ?? rows[0] ?? SUPPLIERS_INFO[0];
-  const compareCode = code ?? (current.offers.find((o) => o.compared) ?? current.offers[0])?.spare ?? SPARES[0].code;
+  const firstMat = SPARES.find((x) => x.supplier === current.id && x.orders.length) ?? SPARES.find((x) => x.supplier === current.id);
+  const compareCode = code ?? firstMat?.code ?? SPARES[0].code;
   const pick = (id) => { setActive(id); setCode(null); go({ page: 'proveedores', supplier: id }); };
-  const avgLead = SUPPLIERS_INFO.reduce((a, s) => a + (s.leadP50 ?? 0), 0) / SUPPLIERS_INFO.length;
   const toggleSort = (id) => setSort((s) => ({ id, dir: s.id === id ? -s.dir : 1 }));
+  const setCity = (id, city) => setCities((c) => {
+    const next = { ...c };
+    if (city) next[id] = city; else delete next[id];
+    localStorage.setItem(CITY_KEY, JSON.stringify(next));
+    return next;
+  });
+  const open = ORDERS.filter((o) => o.status === 'Abierta').length;
 
   return (
     <div className="inv prov">
       <div className="page-title">
         <h1 className="t-display">Proveedores</h1>
-        <span className="prov-info"><Info title="Datos de demostración">Proveedores, precios, plazos y ubicaciones son datos de ejemplo: la base de datos de la planta no trae ubicación ni cotizaciones comparables. Las distancias se miden desde {REFINERY_SITE.name} ({REFINERY_SITE.city}).</Info></span>
+        <span className="prov-info"><Info title="De dónde salen estas cifras">Todo se calcula de las {ORDERS.length} órdenes de compra del Excel del reto (hoja Compras) y del catálogo: plazos, cumplimiento, retrasos y precios pagados (CALCULADO). El Excel no trae ubicación, certificaciones ni cotizaciones de otros proveedores: la ubicación se puede asignar como supuesto y los alternativos por familia van rotulados HIPOTÉTICO.</Info></span>
         <span className="t-sub" style={{ paddingBottom: 3 }}>
-          {SUPPLIERS_INFO.length} proveedores, {SPARES.length} referencias, plazo típico medio {num(avgLead, 1)} días
+          {SUPPLIERS_INFO.length} proveedores, {ORDERS.length} órdenes de compra, {open} abiertas
         </span>
-        <div className="sel-bar">
-          {SAVINGS.n > 0 && <span>Comprando al mejor precio: <b>{money(SAVINGS.value)}</b> menos por unidad en {SAVINGS.n} referencias</span>}
-        </div>
       </div>
 
       <div className="inv-tools">
         <div className="search">
           <Search size={16} />
-          <input ref={searchRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Proveedor, ciudad o material, por ejemplo rodamiento" />
+          <input ref={searchRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Proveedor, familia o material, por ejemplo PV-05 o rodamiento" />
           {q ? <button className="clear icon-btn" style={{ width: 26, height: 26, right: 8 }} onClick={() => setQ('')} aria-label="Limpiar"><X size={14} /></button> : <span className="kbd">F</span>}
         </div>
         <div className="chips" role="group" aria-label="Ordenar por">
@@ -279,53 +341,48 @@ export default function Proveedores({ go, focus }) {
             </button>
           ))}
         </div>
-        <select className="select-mini" value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Tipo de proveedor" style={{ marginLeft: 'auto' }}>
-          <option value="">Todos los tipos</option>
-          {KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
+        <select className="select-mini" value={family} onChange={(e) => setFamily(e.target.value)} aria-label="Familia" style={{ marginLeft: 'auto' }}>
+          <option value="">Todas las familias</option>
+          {FAMILIES.map((k) => <option key={k} value={k}>{k}</option>)}
         </select>
       </div>
 
       <div className="inv-body prov-body">
         <div className="table-wrap">
-            <table className="grid">
-              <thead>
-                <tr>
-                  <th onClick={() => toggleSort('score')}>Proveedor</th>
-                  <th onClick={() => toggleSort('distance')}>Ubicación</th>
-                  <th className="r" onClick={() => toggleSort('lead')}>Plazo típico</th>
-                  <th className="r">A tiempo</th>
-                  <th className="r" onClick={() => toggleSort('price')}>Precio</th>
-                  <th className="r">Materiales</th>
-                  <th className="r" onClick={() => toggleSort('score')}>Puntuación</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((s) => {
-                  const st = scoreState(s.score);
-                  return (
-                    <tr key={s.id} className={current.id === s.id ? 'on' : ''} onClick={() => pick(s.id)}>
-                      <td><div style={{ fontWeight: 560 }}>{s.name}</div><div className="t-label">{s.category}</div></td>
-                      <td style={{ color: 'var(--ink-2)' }}>{s.city}<div className="t-label">{km(s.roadKm)}</div></td>
-                      <td className="r">{s.leadP50 != null ? `${num(s.leadP50, s.leadP50 % 1 ? 1 : 0)} d` : '—'}<div className="t-label">P90 {s.leadP90} d</div></td>
-                      <td className="r">{pct(s.onTime)}</td>
-                      <td className="r">
-                        {s.comparedCount === 0 ? <span style={{ color: 'var(--ink-3)' }}>Sin comparar</span>
-                          : s.priceIndex <= 1.0005 ? <span style={{ color: 'var(--green-ink)', fontWeight: 560 }}>Mejor</span>
-                            : <span>+{pct(s.priceIndex - 1, 1)}</span>}
-                        <div className="t-label">{s.comparedCount} comparadas</div>
-                      </td>
-                      <td className="r">{s.offers.length}</td>
-                      <td className="r">
-                        <span className="score-cell"><ScoreRing value={s.score} size={34} stroke={4} /><span className="state" style={{ fontSize: 12.5 }}><i className={`dot ${st.key}`} />{st.label}</span></span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            {rows.length === 0 && <div className="t-sub" style={{ padding: 40, textAlign: 'center' }}>Ningún proveedor coincide. Cambia la búsqueda o el tipo.</div>}
+          <table className="grid">
+            <thead>
+              <tr>
+                <th onClick={() => toggleSort('score')}>Proveedor</th>
+                <th className="r">OC</th>
+                <th className="r" onClick={() => toggleSort('lead')}>Plazo típico</th>
+                <th className="r" onClick={() => toggleSort('onTime')}>A tiempo</th>
+                <th className="r" onClick={() => toggleSort('price')}>Precio vs. catálogo</th>
+                <th className="r">Materiales</th>
+                <th className="r" onClick={() => toggleSort('score')}>Puntuación</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((s) => {
+                const st = scoreState(s.score);
+                return (
+                  <tr key={s.id} className={current.id === s.id ? 'on' : ''} onClick={() => pick(s.id)}>
+                    <td><div style={{ fontWeight: 560 }}>{s.name}{cities[s.id] && <span className="t-label">, {cities[s.id]}*</span>}</div><div className="t-label fams" title={s.families.join(', ')}>{s.families.join(', ')}</div></td>
+                    <td className="r">{s.orders}<div className="t-label">{s.ordersOpen} abiertas</div></td>
+                    <td className="r">{s.leadP50 != null ? `${num(s.leadP50, s.leadP50 % 1 ? 1 : 0)} d` : '—'}<div className="t-label">P90 {num(s.leadP90)} d</div></td>
+                    <td className="r">{pct(s.onTime)}<div className="t-label">retraso {num(s.delay, 1)} d</div></td>
+                    <td className="r" style={{ color: s.priceVs > 0.02 ? '#c26a00' : s.priceVs < 0 ? 'var(--green-ink)' : undefined }}>{signedPct(s.priceVs)}</td>
+                    <td className="r">{s.materials.length}</td>
+                    <td className="r">
+                      <span className="score-cell"><ScoreRing value={s.score} size={34} stroke={4} /><span className="state" style={{ fontSize: 12.5 }}><i className={`dot ${st.key}`} />{st.label}</span></span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {rows.length === 0 && <div className="t-sub" style={{ padding: 40, textAlign: 'center' }}>Ningún proveedor coincide. Cambia la búsqueda o la familia.</div>}
         </div>
-        <SupplierSheet s={current} go={go} tab={tab} setTab={setTab} code={compareCode} setCode={setCode} onPickSupplier={pick} />
+        <SupplierSheet s={current} go={go} tab={tab} setTab={setTab} code={compareCode} setCode={setCode} onPickSupplier={pick} cities={cities} setCity={setCity} />
       </div>
     </div>
   );

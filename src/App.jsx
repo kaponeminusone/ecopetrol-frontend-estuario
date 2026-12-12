@@ -1,6 +1,8 @@
 import { Component, useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react';
 import { Search, ChevronDown, Check, Menu as MenuIcon, ArrowUpRight, Factory, Cog, Package, ClipboardList, LayoutDashboard, Zap, TriangleAlert, Truck } from 'lucide-react';
-import { PLANTS, MACHINES, ALL_MACHINES, NOW, isPriority, priorityScore, shiftOf, simulateFailure, unitById } from './data';
+import { PLANTS, MACHINES, ALL_MACHINES, isPriority, priorityScore, shiftOf, simulateFailure, repairMachine, applyLive, livePart, unitById, RUN, DATA_END } from './data';
+import { fmtMonth } from './components/ui';
+import { startLive, subscribeLive, LIVE, damage, repairLive, DEVICE_TXT } from './api/live';
 import { RefineryMap, RefineryMapModal, ExpandMapButton, prefetchRefineryMap } from './components/RefineryMap';
 import CommandPalette from './components/CommandPalette';
 import { openWindow } from './components/ui';
@@ -15,12 +17,12 @@ const Dashboards = lazy(() => import('./pages/Dashboards'));
 const Proveedores = lazy(() => import('./pages/Proveedores'));
 
 export const NAV = [
-  { page: 'planta', label: 'Planta', hint: 'Máquinas en 3D y su estado', icon: Factory, key: '1' },
-  { page: 'maquina', label: 'Máquina', hint: 'Despiece, ficha y cascada', icon: Cog, key: '2' },
-  { page: 'inventario', label: 'Inventario', hint: 'Repuestos y stock', icon: Package, key: '3' },
-  { page: 'historial', label: 'Registro', hint: 'Reparaciones y mantenimiento', icon: ClipboardList, key: '4' },
-  { page: 'dashboards', label: 'Dashboards', hint: 'Producción, eficiencia y pronóstico', icon: LayoutDashboard, key: '5' },
-  { page: 'proveedores', label: 'Proveedores', hint: 'Plazos, precios, ubicación y puntuación', icon: Truck, key: '6' },
+  { page: 'planta', label: 'Planta', hint: 'Equipos en 3D y riesgo de repuesto', icon: Factory, key: '1' },
+  { page: 'maquina', label: 'Máquina', hint: 'Despiece, repuesto y mantenimiento', icon: Cog, key: '2' },
+  { page: 'inventario', label: 'Inventario', hint: 'Materiales, stock y compras sugeridas', icon: Package, key: '3' },
+  { page: 'historial', label: 'Registro', hint: 'Planes de mantenimiento y órdenes de compra', icon: ClipboardList, key: '4' },
+  { page: 'dashboards', label: 'Dashboards', hint: 'Capital, servicio, políticas P0/P1/P2 y modelo', icon: LayoutDashboard, key: '5' },
+  { page: 'proveedores', label: 'Proveedores', hint: 'Plazos, cumplimiento y puntuación', icon: Truck, key: '6' },
 ];
 const PAGES = NAV.map((n) => n.page);
 
@@ -42,7 +44,7 @@ class SectionBoundary extends Component {
 }
 
 // Una alarma se identifica por máquina + motivo: si la misma máquina vuelve a fallar, suena otra vez
-export const alarmKey = (m) => `${m.id}@${m.downSince ? m.downSince.getTime() : 'h' + m.worst.health}`;
+export const alarmKey = (m) => `${m.id}@${m.downSince ? m.downSince.getTime() : 'r' + m.risk.key}`;
 
 // Pitido doble con Web Audio. El navegador sólo deja sonar tras un primer gesto del usuario.
 function useAlarmSound(active) {
@@ -123,7 +125,7 @@ function PlantSelect({ plant, setPlant }) {
               return (
                 <button key={x.id} className={`pop-item${x.id === plant ? ' on' : ''}`} onClick={() => pick(x.id)}
                   onMouseEnter={() => setHover(x.id)} onFocus={() => setHover(x.id)} role="option" aria-selected={x.id === plant}>
-                  <div>{x.name}<small>{x.city}, {MACHINES[x.id].length} máquinas{n ? `, ${n} con prioridad` : ''}</small></div>
+                  <div>{x.name}<small>{x.city}, {MACHINES[x.id].length} equipos{n ? `, ${n} con prioridad` : ''}</small></div>
                   <span className="end">{x.id === plant && <Check size={16} style={{ color: 'var(--ink)' }} />}</span>
                 </button>
               );
@@ -173,7 +175,7 @@ function MainMenu({ page, go, onSimulate }) {
           <div className="pop-sep" />
           <button className="pop-item" onClick={() => { onSimulate(); setOpen(false); }}>
             <Zap size={18} style={{ color: 'var(--ink-2)' }} />
-            <div>Simular una falla<small>Prueba la alarma con una máquina sana</small></div>
+            <div>Simular una parada<small>Capa de simulación: no cambia el modelo ni los KPIs</small></div>
           </button>
         </div>
       )}
@@ -190,7 +192,7 @@ export default function App() {
     if (initial.page === 'maquina' && initial.param) return initial.param;
     return [...MACHINES.A].sort((a, b) => priorityScore(a) - priorityScore(b))[0].id;
   });
-  const [focus, setFocus] = useState({ spare: initial.page === 'inventario' ? initial.param : null, wo: initial.page === 'historial' && initial.param ? Number(initial.param) : null, supplier: initial.page === 'proveedores' ? initial.param : null, part: null });
+  const [focus, setFocus] = useState({ spare: initial.page === 'inventario' ? initial.param : null, wo: initial.page === 'historial' ? initial.param : null, supplier: initial.page === 'proveedores' ? initial.param : null, part: null });
   const [palette, setPalette] = useState(false);
   const [clock, setClock] = useState(() => new Date());
   const [tick, setTick] = useState(0);          // fuerza recálculo tras simular una falla
@@ -214,9 +216,20 @@ export default function App() {
       wo: o.wo ?? (o.page === 'historial' ? null : f.wo),
       supplier: o.supplier ?? (o.page === 'proveedores' ? null : f.supplier),
       part: o.part ?? null,
+      filter: o.filter ?? null,
     }));
     if (o.page) setPage(o.page);
   }, []);
+
+  // Cambios del hash hechos fuera de la app (URL editada, enlace pegado): replaceState propio no dispara este evento
+  useEffect(() => {
+    const onHash = () => {
+      const { page: p, param } = parseHash();
+      go({ page: p, machine: p === 'maquina' ? param ?? undefined : undefined, spare: p === 'inventario' ? param : undefined, wo: p === 'historial' ? param : undefined, supplier: p === 'proveedores' ? param : undefined });
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [go]);
 
   const changePlant = (p) => {
     setPlant(p);
@@ -244,7 +257,8 @@ export default function App() {
 
   const machines = useMemo(() => [...MACHINES[plant]], [plant, tick]); // eslint-disable-line react-hooks/exhaustive-deps
   const priorities = useMemo(() => ALL_MACHINES.filter(isPriority).sort((a, b) => priorityScore(a) - priorityScore(b)), [tick]); // eslint-disable-line react-hooks/exhaustive-deps
-  const unacked = priorities.filter((m) => !ack.has(alarmKey(m)));
+  // Suena solo una parada (simulada o en vivo); el riesgo de repuesto se ve pero no hace ruido
+  const unacked = priorities.filter((m) => m.downSince && !ack.has(alarmKey(m)));
   useAlarmSound(unacked.length > 0);
 
   // Atender: silencia, guarda como vistas y reordena con la más urgente en el centro
@@ -261,15 +275,31 @@ export default function App() {
     setReorg((r) => r + 1);
   }, [unacked, priorities]);
 
+  // Capa en vivo del backend: cada cambio (teléfono, ESP32, perro guardián) llega por consulta larga
+  useEffect(() => {
+    startLive();
+    return subscribeLive((live) => { applyLive(live); setTick((t) => t + 1); });
+  }, []);
+  const liveOn = LIVE.status === 'online';
+
+  // Con capa en vivo la parada se pide al backend (consume repuesto y arrastra la cascada); si no, simulación local
   const simulate = () => {
     const healthy = MACHINES[plant].filter((m) => !isPriority(m));
     if (!healthy.length) return;
     const m = healthy[Math.floor(Math.random() * healthy.length)];
+    if (liveOn) { damage(m.id, { stop: true, component: livePart(m) }).catch(() => {}); return; }
     simulateFailure(m.id, new Date());
     setTick((t) => t + 1);
   };
+  const repair = useCallback((id) => {
+    if (LIVE.status === 'online') { repairLive(id).catch(() => {}); return; }
+    repairMachine(id);
+    setTick((t) => t + 1);
+  }, []);
+  const devices = LIVE.snapshot?.devices ?? [];
+  const devDown = devices.filter((d) => d.status !== 'online').length;
   const machine = useMemo(() => ALL_MACHINES.find((m) => m.id === machineId) ?? ALL_MACHINES[0], [machineId]);
-  const props = { plant, machines, machine, machineId, setMachineId, go, focus, clock, tick, reorg, alarm: { priorities: priorities.filter((m) => m.plant === plant), unacked: unacked.filter((m) => m.plant === plant), acknowledge } };
+  const props = { plant, machines, machine, machineId, setMachineId, go, focus, clock, tick, reorg, repair, alarm: { priorities: priorities.filter((m) => m.plant === plant), unacked: unacked.filter((m) => m.plant === plant), acknowledge } };
 
   return (
     <div ref={rootRef} style={{ height: '100%' }}>
@@ -280,9 +310,20 @@ export default function App() {
             <b className="num">{clock.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</b>
             <span>{clock.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' })}, turno {shiftOf(clock).name}</span>
           </div>
+          <span className="run-badge" title={`Corrida ${RUN}. Datos del Excel del reto hasta ${fmtMonth(DATA_END, true)}; compras sugeridas al 1 dic 2026.`}>
+            Datos al cierre de {fmtMonth(DATA_END, true)}
+          </span>
           <div className="spacer" />
+          {LIVE.status !== 'unavailable' && (
+            <span className={`live-pill ${LIVE.status}${devDown ? ' dev-down' : ''}`}
+              title={liveOn
+                ? `Capa en vivo (SIMULACIÓN) conectada. ${devices.length ? devices.map((d) => `${d.device_id} → ${d.asset_id}: ${DEVICE_TXT[d.status].toLowerCase()}`).join('; ') : 'Sin dispositivos.'} Control desde el teléfono en #/control.`
+                : LIVE.status === 'offline' ? 'Sin conexión con la capa en vivo; se reintenta solo' : 'Conectando con la capa en vivo'}>
+              <i />{liveOn ? (devices.length ? `${devices.length - devDown}/${devices.length} ESP32` : 'En vivo') : LIVE.status === 'offline' ? 'Sin conexión' : 'Conectando'}
+            </span>
+          )}
           {unacked.length > 0 && page !== 'planta' && (
-            <button className="alarm-mini" onClick={() => acknowledge()} title="Hay fallas sin atender">
+            <button className="alarm-mini" onClick={() => acknowledge()} title="Hay paradas sin atender">
               <TriangleAlert size={16} /> {unacked.length} sin atender
             </button>
           )}
