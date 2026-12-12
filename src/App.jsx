@@ -86,8 +86,9 @@ function useAlarmSound(active) {
 }
 
 function parseHash() {
-  const [, page = 'planta', param] = window.location.hash.split('/');
-  return { page: PAGES.includes(page) ? page : 'planta', param: param ? decodeURIComponent(param) : null };
+  // Sin hash (o con uno desconocido) se abre el dashboard
+  const [, page = 'dashboards', param] = window.location.hash.split('/');
+  return { page: PAGES.includes(page) ? page : 'dashboards', param: param ? decodeURIComponent(param) : null };
 }
 
 function usePopover() {
