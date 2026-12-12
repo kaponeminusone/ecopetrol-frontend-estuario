@@ -345,9 +345,9 @@ Las que se elijan después: proveedores IA, reporte de fallas con evidencias, si
 
 ---
 
-## 9. Estado implementado (12 dic 2026, sin commit)
+## 9. Estado implementado (12 dic 2026)
 
-Rama `feat/proveedores-mapa-carga` (último commit 05731b1). Todo lo de abajo está en el árbol de trabajo, **sin commit**.
+Fusionado en `main` (PR #1, rama `feat/proveedores-mapa-carga`). El backend correspondiente está en `main` del repo del backend (commit 585a2a1).
 
 **Backend (backend-econova, sin publicar):** `analytics/suppliers.py` (perfil por PV-xx, puntuación, alternativos HIPOTÉTICO por familia), `analytics/assets.py` (74 equipos ACT-xxx con su material), rutas Rust `/api/assets`, `/api/suppliers`, `/api/materials/{id}/suppliers`, `/api/plans`, `/api/purchase-orders` + tests y openapi.
 
@@ -366,7 +366,7 @@ Rama `feat/proveedores-mapa-carga` (último commit 05731b1). Todo lo de abajo es
   - Fichas explicativas en columna lateral tipo acordeón (`components/Fichas.jsx`), enlazables con `<FichaLink id>` desde cualquier (i). Definiciones de clases A–E tomadas de la hoja Guía del Excel.
 - App: el hash de la URL se sincroniza también si se edita a mano (`hashchange`).
 
-**Fase 3, capa en vivo (implementada, sin commit):**
+**Fase 3, capa en vivo (implementada):**
 - Backend `src/live.rs` + `src/routes/live.rs`: estado en memoria (`LiveHub` = `RwLock<LiveState>` + `watch` de versión). Rutas `GET /api/live/assets?since=&wait=` (consulta larga ≤ 30 s), `POST /api/live/assets/{id}/damage|repair`, `POST /api/live/reset`, `GET /api/live/cascade?asset_id=`, `POST /api/devices/{id}/heartbeat`. Perro guardián cada 1 s en `main.rs`. CORS admite POST. Contrato en openapi (`LiveSnapshot`, `LiveAsset`, `CascadeGraph`…). 15 pruebas unitarias + 5 de integración nuevas; fmt/clippy/test en verde.
 - Grafo HIPOTÉTICO: `analytics/live_graph.py` (26 aristas hard/soft con motivo) → `results/live/cascade.json` (lo escribe `run.py`). Hard = el de abajo se para; soft = pierde factor × (100 − salud del de arriba), un nivel.
 - Repuesto: solo una parada por daño consume 1 unidad (una vez por parada); sin stock suma faltante y la ETA es el LT P50 del habitual, con alternativo más rápido de la familia (HIPOTÉTICO). La acción se recalcula con los s/S de P2 (posición ≤ s → pedir S − posición; stock > S → reducir). P0/P1/P2 y KPIs intactos.
@@ -375,4 +375,8 @@ Rama `feat/proveedores-mapa-carga` (último commit 05731b1). Todo lo de abajo es
 - ESP32: `notas/esp32_heartbeat/esp32_heartbeat.ino` (latido cada 2 s, botón BOOT = falla, LED = parada).
 - Verificado: daño a ACT-007 → planta en **0,22 s**; MAT-007 3 → 2 UND, «Ya (de bodega)»; sin latido el equipo se para a los **~6,4 s** y vuelve 4 s después del siguiente latido; sin errores de consola.
 
-**Pendiente:** modelos 3D reales por equipo (el usuario avisará), what-if (`/api/whatif`) aún sin vista, commit.
+**Modelos 3D (12 dic 2026):** ACT-014 (bomba) y ACT-012 (motor) usan modelos fieles adaptados de farid15berrio10-a11y/demo-de-fary (MIT); el resto de equipos se muestra como cajas de almacenamiento o paquetería elegidas al azar de forma estable por código (`src/three/ActModels.jsx`).
+
+**Despliegue:** guía en `docs/DESPLIEGUE.md` (Render + Vercel + ESP32).
+
+**Pendiente:** vista what-if (`/api/whatif`) y modelos fieles para más equipos.

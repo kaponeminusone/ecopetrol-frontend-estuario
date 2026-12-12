@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Pin, PinOff, X, ArrowUpRight, Copy, Maximize2, Minimize2, Wrench, TriangleAlert } from 'lucide-react';
-import { MACHINE_TYPES, ALL_MACHINES, ACTION_TXT, OPP_TXT, AS_OF, DATA_END } from '../data';
+import { modelCaption, ALL_MACHINES, ACTION_TXT, OPP_TXT, AS_OF, DATA_END } from '../data';
 import { useApi } from '../api/hooks';
 import Info from './Info';
 import { State, money, num, fmtDate, fmtMonth, LabelChip, ago } from './ui';
@@ -153,7 +153,7 @@ export default function MachineInfo({ machine: m, part: partId, go, clock, pinne
                 {copied && <small> copiado</small>}
               </dd>
             </div>
-            <div><dt>Tipo de equipo</dt><dd>{m.equipmentType}</dd><dd><small>Modelo 3D de referencia: {MACHINE_TYPES[m.type].label.toLowerCase()}</small></dd></div>
+            <div><dt>Tipo de equipo</dt><dd>{m.equipmentType}</dd><dd><small>{modelCaption(m.type)}</small></dd></div>
             <div><dt>Equipos del mismo tipo</dt><dd>{similar.length ? similar.length : 'Ninguno'}</dd></div>
             <div><dt>Estado</dt><dd><State machine={m} /></dd><dd><small>{m.risk.reason}</small></dd></div>
           </dl>

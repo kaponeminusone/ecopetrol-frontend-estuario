@@ -2,7 +2,7 @@
 // antes de montar la app) en las formas que consumen las páginas. Ningún número se inventa aquí:
 // lo que el Excel no trae se marca como no disponible (null) y la interfaz lo dice.
 import { BOOT } from './api/store';
-import { MACHINE_TYPES } from './three/types';
+import { MACHINE_TYPES, BOX_TYPES } from './three/types';
 
 if (!BOOT.ready) throw new Error('data.js se importó antes de cargar la API');
 
@@ -32,33 +32,35 @@ export function shiftOf(d) {
 
 /* ---------------- Modelos 3D (provisionales) y sus piezas ---------------- */
 export { MACHINE_TYPES };
+export { modelCaption } from './three/types';
 
-// Tipo de equipo del Excel → modelo 3D de referencia y pieza por defecto (notas/03, tabla 3.3).
-// Es visual: aún no hay modelos propios para cada tipo.
-export const EQUIPMENT_MODEL = {
-  Bomba: { type: 'pump', part: 'bearing' },
-  'Motor eléctrico': { type: 'pump', part: 'motor' },
-  Compresor: { type: 'pump', part: 'impeller' },
-  Ventilador: { type: 'pump', part: 'motor' },
-  Intercambiador: { type: 'shell', part: 'bundle' },
-  'Válvula de control': { type: 'tank', part: 'nozzles' },
-  'Instrumento de presión': { type: 'plate', part: 'ports' },
-  'Sistema de protección': { type: 'cabinet', part: 'breakers' },
+// Equipos con modelo 3D fiel (geometría de farid15berrio10-a11y/demo-de-fary) y su pieza por defecto
+const FAITHFUL_MODEL = {
+  'ACT-014': { type: 'act014', part: 'rodamiento' },
+  'ACT-012': { type: 'act012', part: 'motor' },
 };
-// Materiales sin equipo: modelo de referencia por familia, solo para la vista previa
-const FAMILY_MODEL = { Mecánico: 'pump', Eléctrico: 'cabinet', Instrumentación: 'plate', Válvulas: 'tank', Consumibles: 'shell' };
+// El resto aún no tiene modelo propio: se muestra como una caja de almacenamiento o de paquetería.
+// La caja se elige al azar pero de forma estable (hash del código), así cada equipo conserva la suya.
+function hashCode(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+export function modelFor(code) {
+  if (FAITHFUL_MODEL[code]) return FAITHFUL_MODEL[code];
+  return { type: BOX_TYPES[hashCode(code ?? '') % BOX_TYPES.length], part: 'body' };
+}
 
-// Descripción del material → pieza de cada modelo (notas/03, tabla 3.4)
+// Descripción del material → pieza de los modelos fieles. En las cajas, la pieza es la caja misma.
 const PART_RULES = [
-  [/rodamiento/i, { pump: 'bearing', cabinet: 'fans' }],
-  [/sello|junta|juntas de parada/i, { pump: 'seal', shell: 'channel', tank: 'manway', plate: 'pack', cabinet: 'door' }],
-  [/cartucho|reparación mayor/i, { pump: 'impeller', shell: 'bundle', tank: 'shell', plate: 'pack', cabinet: 'drive' }],
-  [/acoplamiento/i, { pump: 'coupling' }],
-  [/variador/i, { pump: 'motor', cabinet: 'drive' }],
-  [/fusible|conexión|protección/i, { pump: 'motor', cabinet: 'breakers' }],
-  [/válvula|actuador/i, { pump: 'casing', shell: 'cover', tank: 'nozzles', plate: 'ports' }],
-  [/detector|transmisor|calibración/i, { tank: 'nozzles', plate: 'ports', cabinet: 'breakers' }],
-  [/filtrante|empaques|perno|preventivo|programado|intercambiador/i, { pump: 'base', shell: 'saddles', tank: 'saddles', plate: 'bars', cabinet: 'enclosure' }],
+  [/rodamiento/i, { act014: 'rodamiento', act012: 'motor' }],
+  [/sello|junta|juntas de parada/i, { act014: 'sello', act012: 'terminal' }],
+  [/cartucho|reparación mayor/i, { act014: 'rodete', act012: 'motor' }],
+  [/acoplamiento/i, { act014: 'acople', act012: 'acople' }],
+  [/variador|fusible|conexión|protección/i, { act014: 'base', act012: 'terminal' }],
+  [/válvula|actuador/i, { act014: 'carcasa' }],
+  [/ventilador/i, { act012: 'ventilador' }],
+  [/filtrante|empaques|perno|preventivo|programado|intercambiador/i, { act014: 'base', act012: 'base' }],
 ];
 export function partFor(description, type, fallback) {
   for (const [re, map] of PART_RULES) if (re.test(description) && map[type]) return map[type];
@@ -174,8 +176,8 @@ export function scoreState(v) {
 
 /* ---------------- Materiales (Inventario) ---------------- */
 export const SPARES = BOOT.materials.items.map((m) => {
-  const model = m.equipment_type ? EQUIPMENT_MODEL[m.equipment_type] : null;
-  const type = model?.type ?? FAMILY_MODEL[m.family] ?? 'pump';
+  const model = modelFor(m.equipment_id ?? m.material_id);
+  const type = model.type;
   const rec = REC_P2[m.material_id] ?? null;
   const opps = OPPS_BY_MAT[m.material_id] ?? [];
   return {
@@ -190,8 +192,8 @@ export const SPARES = BOOT.materials.items.map((m) => {
     equipmentId: m.equipment_id,
     equipmentType: m.equipment_type,
     type,
-    modelIsReference: !model,
-    part: partFor(m.description, type, model?.part),
+    modelIsReference: !m.equipment_id,
+    part: partFor(m.description, type, model.part),
     supplier: m.supplier_id,
     qty: m.stock_last,
     capital: m.capital_last,
@@ -270,7 +272,7 @@ const SPARE_BY_CODE = Object.fromEntries(SPARES.map((s) => [s.code, s]));
 const critText = (a) => [a.critical_operational && 'crítico operativo', a.critical_process && 'crítico de proceso'].filter(Boolean).join(' y ');
 
 function machineFrom(a) {
-  const model = EQUIPMENT_MODEL[a.equipment_type] ?? { type: 'pump', part: 'casing' };
+  const model = modelFor(a.equipment_id);
   const spare = SPARE_BY_CODE[a.material_id];
   const linkedPart = partFor(a.material_description, model.type, model.part);
   const risk = spare?.risk ?? RISK.none;

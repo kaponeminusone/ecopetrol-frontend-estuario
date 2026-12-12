@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Layers, PanelRight, ArrowLeft, ChevronDown, ChevronUp, TriangleAlert, Package } from 'lucide-react';
-import { MACHINE_TYPES, findMachine } from '../data';
+import { modelCaption, findMachine } from '../data';
 import { MachineView, SIDE_VIEW } from '../three/Models';
 import MachineInfo from '../components/MachineInfo';
 import { State } from '../components/ui';
@@ -51,7 +51,7 @@ export default function Maquina({ machine: origin, go, focus, clock, repair }) {
           </button>
           <div style={{ minWidth: 0 }}>
             <div className="t-label" style={{ marginBottom: 4 }}>
-              {m.tag}, {m.area}. Modelo de referencia: {MACHINE_TYPES[m.type].label.toLowerCase()}
+              {m.tag}, {m.area}. {modelCaption(m.type)}
             </div>
             <h1 className="t-display">{m.name}</h1>
           </div>

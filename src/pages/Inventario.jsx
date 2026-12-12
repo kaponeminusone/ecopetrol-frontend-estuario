@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Search, ShoppingCart, Lock, Download, ArrowUp, ArrowDown, X, ChevronDown, ChevronUp, TriangleAlert, FileSpreadsheet } from 'lucide-react';
-import { SPARES, MACHINE_TYPES, ACTION_TXT, OPP_TXT, AS_OF, DATA_END, findMachine } from '../data';
+import { SPARES, MACHINE_TYPES, modelCaption, ACTION_TXT, OPP_TXT, AS_OF, DATA_END, findMachine } from '../data';
 import { url } from '../api/client';
 import { MachineView } from '../three/Models';
 import { money, cop, num, fmtDate, fmtMonth, LabelChip } from '../components/ui';
@@ -247,7 +247,7 @@ function Preview({ s, go }) {
         <MachineView key={s.code} className="view" type={s.type} id={s.code} explode={0.7} selected={s.part} spin={0.25} liveShadow={false} margin={1.04} />
       </div>
       <div className="t-label" style={{ marginTop: 4 }}>
-        {s.code}, clase {s.cls}, {s.family.toLowerCase()}. {s.modelIsReference ? 'Sin equipo: modelo de referencia por familia' : `${partName(s)} de ${MACHINE_TYPES[s.type].label.toLowerCase()} (referencia)`}
+        {s.code}, clase {s.cls}, {s.family.toLowerCase()}. {s.modelIsReference ? 'Sin equipo asociado: se muestra como caja de almacenamiento' : MACHINE_TYPES[s.type].faithful ? `${partName(s)} de la ${MACHINE_TYPES[s.type].label.replace(/^(\S+)/, (w) => w.toLowerCase())} (modelo fiel)` : modelCaption(s.type)}
       </div>
       <h2 className="t-title" style={{ margin: '4px 0 14px' }}>{s.name}</h2>
       <dl className="kv-grid kv" style={{ margin: 0 }}>
