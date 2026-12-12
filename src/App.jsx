@@ -1,15 +1,18 @@
 import { Component, useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react';
-import { Search, ChevronDown, Check, Menu as MenuIcon, ArrowUpRight, Factory, Cog, Package, ClipboardList, LayoutDashboard, Zap, TriangleAlert } from 'lucide-react';
-import { PLANTS, MACHINES, ALL_MACHINES, NOW, isPriority, priorityScore, shiftOf, simulateFailure } from './data';
+import { Search, ChevronDown, Check, Menu as MenuIcon, ArrowUpRight, Factory, Cog, Package, ClipboardList, LayoutDashboard, Zap, TriangleAlert, Truck } from 'lucide-react';
+import { PLANTS, MACHINES, ALL_MACHINES, NOW, isPriority, priorityScore, shiftOf, simulateFailure, unitById } from './data';
+import { RefineryMap, RefineryMapModal, ExpandMapButton, prefetchRefineryMap } from './components/RefineryMap';
 import CommandPalette from './components/CommandPalette';
 import { openWindow } from './components/ui';
 import { SceneCanvas } from './three/Models';
 import Planta from './pages/Planta';
+import LoadingScreen, { shouldShowIntro } from './components/LoadingScreen';
 
 const Maquina = lazy(() => import('./pages/Maquina'));
 const Inventario = lazy(() => import('./pages/Inventario'));
 const Historial = lazy(() => import('./pages/Historial'));
 const Dashboards = lazy(() => import('./pages/Dashboards'));
+const Proveedores = lazy(() => import('./pages/Proveedores'));
 
 export const NAV = [
   { page: 'planta', label: 'Planta', hint: 'Máquinas en 3D y su estado', icon: Factory, key: '1' },
@@ -17,6 +20,7 @@ export const NAV = [
   { page: 'inventario', label: 'Inventario', hint: 'Repuestos y stock', icon: Package, key: '3' },
   { page: 'historial', label: 'Registro', hint: 'Reparaciones y mantenimiento', icon: ClipboardList, key: '4' },
   { page: 'dashboards', label: 'Dashboards', hint: 'Producción, eficiencia y pronóstico', icon: LayoutDashboard, key: '5' },
+  { page: 'proveedores', label: 'Proveedores', hint: 'Plazos, precios, ubicación y puntuación', icon: Truck, key: '6' },
 ];
 const PAGES = NAV.map((n) => n.page);
 
@@ -100,25 +104,42 @@ function usePopover() {
 
 function PlantSelect({ plant, setPlant }) {
   const [open, setOpen, ref] = usePopover();
+  const [hover, setHover] = useState(null);     // planta que se previsualiza en el mapa
+  const [full, setFull] = useState(false);      // mapa completo
   const p = PLANTS.find((x) => x.id === plant);
+  const mapPlants = PLANTS.map((x) => ({ ...x, alert: MACHINES[x.id].some(isPriority) }));
+  const shown = PLANTS.find((x) => x.id === (hover ?? plant));
+  const pick = (id) => { setPlant(id); setOpen(false); setHover(null); };
   return (
     <div ref={ref} style={{ position: 'relative' }}>
       <button className="pill-select" onClick={() => setOpen((o) => !o)} aria-haspopup="listbox" aria-expanded={open}>
         {p.name} <ChevronDown size={15} style={{ color: 'var(--ink-2)' }} />
       </button>
       {open && (
-        <div className="popover" style={{ top: 44, left: 0 }} role="listbox">
-          {PLANTS.map((x) => {
-            const n = MACHINES[x.id].filter(isPriority).length;
-            return (
-              <button key={x.id} className={`pop-item${x.id === plant ? ' on' : ''}`} onClick={() => { setPlant(x.id); setOpen(false); }}>
-                <div>{x.name}<small>{x.city}, {MACHINES[x.id].length} máquinas{n ? `, ${n} con prioridad` : ''}</small></div>
-                <span className="end">{x.id === plant && <Check size={16} style={{ color: 'var(--ink)' }} />}</span>
-              </button>
-            );
-          })}
+        <div className="popover plant-pop" style={{ top: 44, left: 0 }}>
+          <div className="list" role="listbox" onMouseLeave={() => setHover(null)}>
+            {PLANTS.map((x) => {
+              const n = MACHINES[x.id].filter(isPriority).length;
+              return (
+                <button key={x.id} className={`pop-item${x.id === plant ? ' on' : ''}`} onClick={() => pick(x.id)}
+                  onMouseEnter={() => setHover(x.id)} onFocus={() => setHover(x.id)} role="option" aria-selected={x.id === plant}>
+                  <div>{x.name}<small>{x.city}, {MACHINES[x.id].length} máquinas{n ? `, ${n} con prioridad` : ''}</small></div>
+                  <span className="end">{x.id === plant && <Check size={16} style={{ color: 'var(--ink)' }} />}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="map-col">
+            <div className="map-head"><b>{shown.name}</b><span>{unitById(shown.site)?.name}</span></div>
+            <RefineryMap plants={mapPlants} selected={plant} focus={hover ?? plant} onHover={setHover} onPick={pick} zoom={1.7} />
+            <div className="map-foot">
+              <span>Refinería de Cartagena</span>
+              <ExpandMapButton onClick={() => { setFull(true); setOpen(false); }} />
+            </div>
+          </div>
         </div>
       )}
+      {full && <RefineryMapModal plants={mapPlants} selected={plant} onPick={setPlant} onClose={() => setFull(false)} />}
     </div>
   );
 }
@@ -169,16 +190,19 @@ export default function App() {
     if (initial.page === 'maquina' && initial.param) return initial.param;
     return [...MACHINES.A].sort((a, b) => priorityScore(a) - priorityScore(b))[0].id;
   });
-  const [focus, setFocus] = useState({ spare: initial.page === 'inventario' ? initial.param : null, wo: initial.page === 'historial' && initial.param ? Number(initial.param) : null, part: null });
+  const [focus, setFocus] = useState({ spare: initial.page === 'inventario' ? initial.param : null, wo: initial.page === 'historial' && initial.param ? Number(initial.param) : null, supplier: initial.page === 'proveedores' ? initial.param : null, part: null });
   const [palette, setPalette] = useState(false);
   const [clock, setClock] = useState(() => new Date());
   const [tick, setTick] = useState(0);          // fuerza recálculo tras simular una falla
   const [reorg, setReorg] = useState(0);        // pide a Planta reordenar por prioridad
   const [ack, setAck] = useState(() => new Set(JSON.parse(localStorage.getItem('ackAlarms') || '[]')));
+  const [intro, setIntro] = useState(shouldShowIntro);  // pantalla de carga: una vez por sesión
+  const [gl, setGl] = useState(null);
 
   useEffect(() => {
     const start = Date.now();
     const t = setInterval(() => setClock(new Date()), 1000);
+    prefetchRefineryMap();   // el selector de planta abre con el mapa ya descargado
     return () => clearInterval(t);
   }, []);
 
@@ -188,6 +212,7 @@ export default function App() {
     setFocus((f) => ({
       spare: o.spare ?? (o.page === 'inventario' ? null : f.spare),
       wo: o.wo ?? (o.page === 'historial' ? null : f.wo),
+      supplier: o.supplier ?? (o.page === 'proveedores' ? null : f.supplier),
       part: o.part ?? null,
     }));
     if (o.page) setPage(o.page);
@@ -199,7 +224,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    const param = page === 'maquina' ? machineId : page === 'inventario' ? focus.spare : page === 'historial' ? focus.wo : null;
+    const param = page === 'maquina' ? machineId : page === 'inventario' ? focus.spare : page === 'historial' ? focus.wo : page === 'proveedores' ? focus.supplier : null;
     const h = `#/${page}${param ? '/' + encodeURIComponent(param) : ''}`;
     if (window.location.hash !== h) window.history.replaceState(null, '', h);
   }, [page, machineId, focus]);
@@ -271,11 +296,13 @@ export default function App() {
           {page === 'inventario' && <Inventario {...props} />}
           {page === 'historial' && <Historial {...props} />}
           {page === 'dashboards' && <Dashboards {...props} />}
+          {page === 'proveedores' && <Proveedores {...props} />}
         </Suspense>
         </SectionBoundary>
         {palette && <CommandPalette onClose={() => setPalette(false)} onGo={go} />}
       </div>
-      <SceneCanvas eventSource={rootRef} />
+      <SceneCanvas eventSource={rootRef} onCreated={(state) => setGl(state.gl)} />
+      {intro && <LoadingScreen gl={gl} onDone={() => setIntro(false)} />}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Search, ShoppingCart, Lock, Download, ArrowUp, ArrowDown, X, ChevronDown, ChevronUp } from 'lucide-react';
 import { AreaChart, Area, ResponsiveContainer, Tooltip, XAxis } from 'recharts';
-import { SPARES, MACHINE_TYPES, ALL_MACHINES, WORK_ORDERS, NOW } from '../data';
+import { SPARES, MACHINE_TYPES, ALL_MACHINES, WORK_ORDERS, NOW, supplierId } from '../data';
 import { MachineView } from '../three/Models';
 import { money, fmtDate } from '../components/ui';
 
@@ -238,8 +238,8 @@ function Preview({ s, go }) {
       <div className="t-label" style={{ marginTop: 4 }}>{s.code}, {MACHINE_TYPES[s.type].label.toLowerCase()}, {partName(s).toLowerCase()}</div>
       <h2 className="t-title" style={{ margin: '4px 0 14px' }}>{s.name}</h2>
       <dl className="kv-grid kv" style={{ margin: 0 }}>
-        <div><dt>Proveedor</dt><dd>{s.supplier}</dd></div>
-        <div><dt>Alternativo</dt><dd>{s.altSupplier ?? <span style={{ color: '#c26a00' }}>Ninguno</span>}</dd></div>
+        <div><dt>Proveedor</dt><dd><button className="link" onClick={() => go({ page: 'proveedores', supplier: supplierId(s.supplier) })}>{s.supplier}</button></dd></div>
+        <div><dt>Alternativo</dt><dd>{s.altSupplier ? <button className="link" onClick={() => go({ page: 'proveedores', supplier: supplierId(s.altSupplier) })}>{s.altSupplier}</button> : <span style={{ color: '#c26a00' }}>Ninguno</span>}</dd></div>
         <div><dt>Coste unitario</dt><dd>{money(s.cost)}</dd></div>
         <div><dt>Reposición</dt><dd>{s.lead} días</dd></div>
         <div><dt>Ubicación</dt><dd>{s.location}</dd></div>

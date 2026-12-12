@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Search, Factory, Cog, Package, ClipboardList, LayoutDashboard, Wrench, CornerDownLeft, ArrowUp, ArrowDown } from 'lucide-react';
-import { ALL_MACHINES, SPARES, WORK_ORDERS, PLANTS } from '../data';
+import { Search, Factory, Cog, Package, ClipboardList, LayoutDashboard, Wrench, CornerDownLeft, ArrowUp, ArrowDown, Truck } from 'lucide-react';
+import { ALL_MACHINES, SPARES, WORK_ORDERS, PLANTS, SUPPLIERS_INFO } from '../data';
 import { State } from './ui';
 
 const PAGES = [
@@ -9,6 +9,7 @@ const PAGES = [
   { page: 'inventario', label: 'Inventario de repuestos', icon: Package, key: '3' },
   { page: 'historial', label: 'Registro de mantenimiento', icon: ClipboardList, key: '4' },
   { page: 'dashboards', label: 'Dashboards', icon: LayoutDashboard, key: '5' },
+  { page: 'proveedores', label: 'Proveedores', icon: Truck, key: '6' },
 ];
 
 const norm = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
@@ -27,11 +28,13 @@ export default function CommandPalette({ onClose, onGo }) {
     const pages = PAGES.filter((p) => match(p.label, p.page)).map((p) => ({ kind: 'page', ...p }));
     const machines = ALL_MACHINES.filter((m) => match(m.tag, m.name, m.area)).slice(0, n ? 8 : 5).map((m) => ({ kind: 'machine', m }));
     const spares = n ? SPARES.filter((s) => match(s.code, s.name, s.supplier)).slice(0, 6).map((s) => ({ kind: 'spare', s })) : [];
+    const suppliers = n ? SUPPLIERS_INFO.filter((s) => match(s.name, s.city, s.category)).slice(0, 5).map((s) => ({ kind: 'supplier', s })) : [];
     const wos = n ? WORK_ORDERS.filter((w) => match(`#${w.id}`, w.id, w.title, w.machine)).slice(0, 6).map((w) => ({ kind: 'wo', w })) : [];
     return [
       ['Ir a', pages],
       ['Máquinas', machines],
       ['Repuestos', spares],
+      ['Proveedores', suppliers],
       ['Órdenes de trabajo', wos],
     ].filter(([, items]) => items.length);
   }, [q]);
@@ -48,6 +51,7 @@ export default function CommandPalette({ onClose, onGo }) {
     if (item.kind === 'machine') onGo({ page: 'maquina', machine: item.m.id, plant: item.m.plant });
     if (item.kind === 'spare') onGo({ page: 'inventario', spare: item.s.code });
     if (item.kind === 'wo') onGo({ page: 'historial', wo: item.w.id });
+    if (item.kind === 'supplier') onGo({ page: 'proveedores', supplier: item.s.id });
     onClose();
   };
 
@@ -101,6 +105,13 @@ export default function CommandPalette({ onClose, onGo }) {
                       <Package size={16} />
                       <span style={{ color: 'var(--ink-2)', fontWeight: 560 }}>{it.s.code}</span> {it.s.name}
                       <span className="r-sub">Stock {it.s.qty}</span>
+                    </button>
+                  );
+                if (it.kind === 'supplier')
+                  return (
+                    <button key={it.s.id} {...common}>
+                      <Truck size={16} /> {it.s.name}
+                      <span className="r-sub">{it.s.city}, puntuación {it.s.score}</span>
                     </button>
                   );
                 return (

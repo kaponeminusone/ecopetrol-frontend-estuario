@@ -125,11 +125,45 @@ function mk(tag, type, name, area, parts, extra = {}) {
   };
 }
 
+// site: unidad de la refinería donde está la planta (ver REFINERY_UNITS)
 export const PLANTS = [
-  { id: 'A', name: 'Planta A', city: 'Línea de proceso térmico' },
-  { id: 'B', name: 'Planta B', city: 'Línea de envasado' },
-  { id: 'C', name: 'Planta C', city: 'Tratamiento de aguas' },
+  { id: 'A', name: 'Planta A', city: 'Línea de proceso térmico', site: 'servindustriales' },
+  { id: 'B', name: 'Planta B', city: 'Línea de envasado', site: 'tanques' },
+  { id: 'C', name: 'Planta C', city: 'Tratamiento de aguas', site: 'trataguas' },
 ];
+
+/* ---------------- Mapa de la refinería ----------------
+   Unidades del mapa interactivo de la Refinería de Cartagena, con el centro de
+   cada zona en % de la imagen (public/refineria/mapa-*.webp, 2501×1668 original). */
+export const REFINERY_UNITS = [
+  { id: 'crudo', name: 'Unidad de Destilación de Crudo', x: 57.5, y: 48.5 },
+  { id: 'coque', name: 'Unidad de Coquización Retardada', x: 49.5, y: 43 },
+  { id: 'cor', name: 'Centro de Optimización Remota (COR)', x: 26, y: 63 },
+  { id: 'craqueo', name: 'Unidad de Craqueo Catalítico', x: 25, y: 30 },
+  { id: 'hidrocraqueo', name: 'Unidad de Hidrocraqueo', x: 63.5, y: 53.5 },
+  { id: 'hidrotratamiento', name: 'Unidades Hidrotratadoras de Diésel', x: 56.3, y: 64.5 },
+  { id: 'servindustriales', name: 'Unidad de Generación de Energía y Vapor', x: 58.3, y: 86.5 },
+  { id: 'trataguas', name: 'Unidad de Tratamiento de Aguas Residuales', x: 7.5, y: 25 },
+  { id: 'tanques', name: 'Tanques de Almacenamiento de Productos', x: 32.5, y: 48 },
+  { id: 'naftas', name: 'Unidad Hidrotratadora de Naftas', x: 19.5, y: 47 },
+  { id: 'azufre', name: 'Bloque de Azufre', x: 43, y: 56.5 },
+  { id: 'gasaturado', name: 'Unidad de Gas Saturado', x: 46.3, y: 64.8 },
+  { id: 'butano', name: 'Unidad de Isomerización de Butano', x: 50, y: 59.3 },
+  { id: 'subestacion', name: 'Subestación eléctrica principal', x: 53, y: 83.3 },
+  { id: 'aire', name: 'Aire comprimido', x: 57, y: 76.8 },
+  { id: 'hidrogeno', name: 'Unidades Generadoras de Hidrógeno', x: 50, y: 72.3 },
+  { id: 'aguapotable', name: 'Unidad de Agua Potable', x: 67, y: 70.3 },
+  { id: 'enfriamiento', name: 'Torres de Enfriamiento', x: 69.8, y: 74.8 },
+  { id: 'alquilacion', name: 'Unidad de Alquilación', x: 73, y: 59.3 },
+  { id: 'gnp', name: 'Almacenamiento GNP', x: 74.5, y: 44.3 },
+  { id: 'tea', name: 'Tea', x: 89, y: 31.3 },
+  { id: 'evacuacion', name: 'Evacuación de productos', x: 19, y: 9.3 },
+  { id: 'agualluvia', name: 'Piscinas de agua de lluvia', x: 71, y: 83.3 },
+  { id: 'agualluvia2', name: 'Piscinas de agua de lluvia', x: 81.5, y: 61 },
+  { id: 'piscruda', name: 'Piscinas de agua cruda', x: 27, y: 56.3 },
+  { id: 'almaproducto', name: 'Tanques de almacenamiento de producto', x: 35, y: 26.3 },
+];
+export const unitById = (id) => REFINERY_UNITS.find((u) => u.id === id);
 
 export const MACHINES = {
   A: [
@@ -257,6 +291,123 @@ export const SPARES = SPARE_DEFS.map(([name, type, part, supplier, qty, min, cos
 
 export const sparesFor = (machine, partId) =>
   SPARES.filter((s) => s.type === machine.type && (!partId || s.part === partId));
+
+/* ---------------- Proveedores ----------------
+   Datos de demostración. PRNG propio para no alterar el resto de datos.
+   Distancias en línea recta desde la refinería (Mamonal, Cartagena). */
+const srand = mulberry32(101);
+const sr = (a, b) => a + srand() * (b - a);
+export const REFINERY_SITE = { name: 'Refinería de Cartagena', city: 'Cartagena, Mamonal', lat: 10.3218, lon: -75.51 };
+
+function haversineKm(a, b) {
+  const R = 6371;
+  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+  const dLon = ((b.lon - a.lon) * Math.PI) / 180;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos((a.lat * Math.PI) / 180) * Math.cos((b.lat * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+function bearingDeg(a, b) {
+  const y = Math.sin(((b.lon - a.lon) * Math.PI) / 180) * Math.cos((b.lat * Math.PI) / 180);
+  const x = Math.cos((a.lat * Math.PI) / 180) * Math.sin((b.lat * Math.PI) / 180) -
+    Math.sin((a.lat * Math.PI) / 180) * Math.cos((b.lat * Math.PI) / 180) * Math.cos(((b.lon - a.lon) * Math.PI) / 180);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+const SUPPLIER_DEFS = [
+  ['Grundfos Ibérica', 'Bombas y repuestos hidráulicos', 'Fabricante', 'Bogotá', 'Zona Franca de Bogotá', 4.668, -74.145, ['ISO 9001', 'API 610']],
+  ['SKF Distribución', 'Rodamientos y lubricación', 'Distribuidor', 'Barranquilla', 'Vía 40, zona industrial', 10.988, -74.789, ['Distribuidor autorizado SKF', 'ISO 9001']],
+  ['Alfa Laval Service', 'Intercambiadores y juntas', 'Servicio técnico', 'Cartagena', 'Mamonal km 5', 10.34, -75.498, ['ISO 9001', 'Taller certificado']],
+  ['WEG Motores', 'Motores y variadores', 'Fabricante', 'Medellín', 'Itagüí, zona industrial', 6.172, -75.611, ['IECEx', 'ISO 14001']],
+  ['John Crane', 'Sellos mecánicos', 'Fabricante', 'Bogotá', 'Fontibón', 4.678, -74.146, ['API 682', 'ISO 9001']],
+  ['Indusval S.A.', 'Valvulería, juntas y tornillería', 'Distribuidor', 'Cartagena', 'El Bosque', 10.399, -75.507, ['ISO 9001']],
+  ['Tecnoflow', 'Tubería, conexiones e instrumentación', 'Distribuidor', 'Bucaramanga', 'Girón', 7.07, -73.169, ['RETIE']],
+];
+export const supplierId = (name) => name.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+
+// Segunda fuente coherente con la especialidad de cada proveedor (tipo de equipo y pieza)
+const CAPABLE = {
+  'pump.motor': ['WEG Motores', 'Grundfos Ibérica'],
+  'pump.bearing': ['SKF Distribución', 'Indusval S.A.'],
+  'pump.seal': ['John Crane', 'Grundfos Ibérica'],
+  'pump.impeller': ['Grundfos Ibérica', 'Indusval S.A.'],
+  'pump.coupling': ['Indusval S.A.', 'SKF Distribución'],
+  'pump.casing': ['Grundfos Ibérica', 'Indusval S.A.'],
+  'pump.base': ['Indusval S.A.', 'Tecnoflow'],
+  plate: ['Alfa Laval Service', 'Tecnoflow', 'Indusval S.A.'],
+  shell: ['Alfa Laval Service', 'Tecnoflow', 'Indusval S.A.'],
+  tank: ['Indusval S.A.', 'Tecnoflow'],
+  cabinet: ['WEG Motores', 'Tecnoflow', 'Indusval S.A.'],
+};
+
+// Cotizaciones por repuesto: el proveedor habitual al costo de catálogo; el alternativo con su propio precio y plazo
+SPARES.forEach((s) => {
+  if (s.altSupplier) {
+    const options = (CAPABLE[`${s.type}.${s.part}`] ?? CAPABLE[s.type] ?? []).filter((n) => n !== s.supplier);
+    s.altSupplier = options.length ? options[Math.floor(srand() * options.length)] : null;
+  }
+  s.quotes = [{ supplier: s.supplier, price: s.cost, lead: s.lead, primary: true }];
+  if (s.altSupplier) {
+    s.quotes.push({ supplier: s.altSupplier, price: Math.round(s.cost * sr(0.88, 1.16)), lead: Math.max(2, Math.round(s.lead * sr(0.7, 1.5))), primary: false });
+  }
+});
+
+const clamp = (v, a = 0, b = 100) => Math.max(a, Math.min(b, v));
+const median = (xs) => { const v = [...xs].sort((a, b) => a - b); const m = Math.floor(v.length / 2); return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
+const quantile = (xs, q) => { const v = [...xs].sort((a, b) => a - b); return v[Math.min(v.length - 1, Math.floor(q * v.length))]; };
+
+// Pesos de la puntuación general (suman 1)
+export const SCORE_WEIGHTS = [
+  { id: 'lead', label: 'Plazo', w: 0.3 },
+  { id: 'onTime', label: 'Cumplimiento', w: 0.25 },
+  { id: 'price', label: 'Precio', w: 0.2 },
+  { id: 'quality', label: 'Calidad', w: 0.15 },
+  { id: 'distance', label: 'Cercanía', w: 0.1 },
+];
+
+export const SUPPLIERS_INFO = SUPPLIER_DEFS.map(([name, category, kind, city, zone, lat, lon, certs]) => {
+  const offers = SPARES.flatMap((s) => s.quotes.filter((q) => q.supplier === name).map((q) => {
+    const best = Math.min(...s.quotes.map((x) => x.price));
+    const fastest = Math.min(...s.quotes.map((x) => x.lead));
+    const others = s.quotes.filter((x) => x.supplier !== name);
+    return { spare: s.code, name: s.name, type: s.type, part: s.part, price: q.price, lead: q.lead, primary: q.primary, best, fastest, others, compared: s.quotes.length > 1 };
+  }));
+  const leads = offers.map((o) => o.lead);
+  const compared = offers.filter((o) => o.compared);
+  const priceIndex = compared.length ? compared.reduce((a, o) => a + o.price / o.best, 0) / compared.length : 1;
+  const distanceKm = haversineKm(REFINERY_SITE, { lat, lon });
+  const roadKm = distanceKm * 1.3; // factor de ruta sobre la línea recta
+  const m = {
+    leadP50: leads.length ? median(leads) : null,
+    leadP90: leads.length ? quantile(leads, 0.9) : null,
+    onTime: sr(0.78, 0.98),
+    delayDays: sr(0.5, 6),
+    quality: +sr(3.7, 4.9).toFixed(1),
+    responseHours: Math.round(sr(4, 48)),
+    orders12m: Math.round(sr(10, 64)),
+  };
+  const parts = {
+    lead: m.leadP50 == null ? 50 : clamp(100 - m.leadP50 * 2.2),
+    onTime: clamp((m.onTime - 0.6) / 0.4 * 100),
+    price: clamp(100 - (priceIndex - 1) * 400),
+    quality: clamp((m.quality - 3) / 2 * 100),
+    distance: clamp(100 - roadKm / 9),
+  };
+  const score = Math.round(SCORE_WEIGHTS.reduce((a, c) => a + parts[c.id] * c.w, 0));
+  return {
+    id: supplierId(name), name, category, kind, city, zone, lat, lon, certs,
+    offers, priceIndex, comparedCount: compared.length,
+    distanceKm, roadKm, transitHours: roadKm / 55, bearing: bearingDeg(REFINERY_SITE, { lat, lon }),
+    ...m, parts, score,
+  };
+});
+export const findSupplier = (idOrName) => SUPPLIERS_INFO.find((s) => s.id === idOrName || s.name === idOrName);
+
+export function scoreState(v) {
+  if (v >= 80) return { key: 'good', label: 'Preferente' };
+  if (v >= 65) return { key: 'watch', label: 'Aprobado' };
+  if (v >= 50) return { key: 'warn', label: 'En observación' };
+  return { key: 'crit', label: 'Crítico' };
+}
 
 /* ---------------- Histórico: incidencias e intervenciones ---------------- */
 const PEOPLE = {

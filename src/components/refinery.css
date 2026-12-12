@@ -1,0 +1,83 @@
+/* Mapa de la refinería (selector de planta y vista completa) */
+.rmap {
+  position: relative;
+  width: 100%;
+  border-radius: 14px;
+  overflow: hidden;
+  background-size: cover;
+  background-position: center;
+  background-color: #efe7d6;
+  isolation: isolate;
+}
+.rmap-layer { position: absolute; inset: 0; transition: transform 0.55s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.rmap-img {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: fill; user-select: none;
+  opacity: 0; filter: blur(8px); transition: opacity 0.35s ease, filter 0.5s ease;
+}
+.rmap-img.ready { opacity: 1; filter: none; }
+
+/* Unidades de la refinería: punto discreto con nombre al pasar el cursor */
+.rmap-unit {
+  position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92); box-shadow: 0 0 0 2px rgba(29, 29, 31, 0.55), 0 2px 6px rgba(0, 0, 0, 0.25);
+  transform: scale(calc(1 / var(--z, 1))); transition: transform 0.15s, background 0.15s;
+  z-index: 1;
+}
+.rmap-unit:hover, .rmap-unit.on { background: var(--ink); transform: scale(calc(1.25 / var(--z, 1))); z-index: 4; }
+.rmap-tip {
+  position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%);
+  background: var(--surface); color: var(--ink); white-space: nowrap; pointer-events: none;
+  font: 560 12.5px var(--font); padding: 6px 10px; border-radius: 10px; box-shadow: var(--shadow-pop);
+}
+
+/* Pines de planta */
+.rmap-pin {
+  position: absolute; z-index: 3; display: flex; align-items: center; gap: 6px;
+  transform: translate(-11px, -11px) scale(calc(1 / var(--z, 1))); transform-origin: 11px 11px;
+  transition: transform 0.55s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.rmap-dot {
+  position: relative; width: 22px; height: 22px; border-radius: 50%; flex: none;
+  background: var(--ink); box-shadow: 0 0 0 3px #fff, 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+.rmap-dot::after { content: ''; position: absolute; inset: 7px; border-radius: 50%; background: #fff; }
+.rmap-dot i { position: absolute; right: -3px; top: -3px; width: 9px; height: 9px; border-radius: 50%; background: var(--crit); box-shadow: 0 0 0 2px #fff; z-index: 1; }
+.rmap-pin.on .rmap-dot { animation: rmap-pulse 1.8s ease-out infinite; }
+.rmap-pin.sel .rmap-dot { background: var(--data-green); }
+.rmap-label {
+  background: var(--surface); color: var(--ink); border-radius: 10px; padding: 4px 9px;
+  font: 600 12px var(--font); white-space: nowrap; box-shadow: var(--shadow-pop);
+  display: flex; flex-direction: column; line-height: 1.25;
+}
+.rmap-label small { font-weight: 450; color: var(--ink-2); font-size: 11.5px; }
+.rmap-pin:not(.on) .rmap-label { opacity: 0.88; }
+/* Pines cerca del borde derecho: etiqueta a la izquierda */
+.rmap-pin.flip { flex-direction: row-reverse; transform: translate(calc(-100% + 11px), -11px) scale(calc(1 / var(--z, 1))); transform-origin: calc(100% - 11px) 11px; }
+.rmap-pin:hover .rmap-label { opacity: 1; }
+@keyframes rmap-pulse { 0% { box-shadow: 0 0 0 3px #fff, 0 0 0 3px rgba(29, 29, 31, 0.35); } 100% { box-shadow: 0 0 0 3px #fff, 0 0 0 16px rgba(29, 29, 31, 0); } }
+
+/* Selector de planta con vista previa */
+.plant-pop { display: grid; grid-template-columns: 290px 440px; gap: 6px; padding: 6px; }
+.plant-pop .list { display: flex; flex-direction: column; gap: 2px; }
+.plant-pop .map-col { padding: 6px 6px 6px 4px; display: flex; flex-direction: column; gap: 8px; }
+.plant-pop .map-head { display: flex; align-items: baseline; gap: 8px; padding: 2px 2px 0; }
+.plant-pop .map-head b { font-weight: 600; font-size: 13.5px; }
+.plant-pop .map-head span { color: var(--ink-2); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plant-pop .map-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--ink-3); font-size: 12px; }
+.rmap-expand { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border-radius: 14px; background: var(--fill); color: var(--ink); font-size: 12.5px; font-weight: 520; }
+.rmap-expand:hover { background: #dedee4; }
+
+/* Mapa completo */
+.rmap-modal { position: fixed; inset: 0; z-index: 140; display: grid; place-items: center; padding: 28px; background: rgba(245, 245, 247, 0.74); backdrop-filter: blur(24px) saturate(1.4); -webkit-backdrop-filter: blur(24px) saturate(1.4); animation: fade 0.18s ease-out; }
+.rmap-modal-card { width: min(1180px, 100%); max-height: 100%; overflow: auto; background: var(--surface); border-radius: 24px; box-shadow: var(--shadow-float); padding: 18px 20px 14px; display: flex; flex-direction: column; gap: 12px; }
+.rmap-modal-head { display: flex; align-items: flex-start; gap: 12px; }
+.rmap-modal-head > div { flex: 1; }
+.rmap-modal-head p { margin: 2px 0 0; }
+.rmap.large { border-radius: 16px; }
+.rmap-credit { font-size: 11.5px; color: var(--ink-3); }
+
+@media (prefers-reduced-motion: reduce) {
+  .rmap-layer, .rmap-pin { transition: none; }
+  .rmap-pin.on .rmap-dot { animation: none; }
+}

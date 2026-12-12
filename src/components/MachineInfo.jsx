@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Pin, PinOff, X, ArrowUpRight, ChevronDown, ChevronRight, Copy, Maximize2, Minimize2 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ReferenceLine, ResponsiveContainer, Cell } from 'recharts';
-import { MACHINE_TYPES, ALL_MACHINES, sparesFor, findMachine, WORK_ORDERS, healthState, NOW, shiftOf } from '../data';
+import { MACHINE_TYPES, ALL_MACHINES, sparesFor, findMachine, WORK_ORDERS, healthState, NOW, shiftOf, supplierId } from '../data';
 import Info from './Info';
 import { State, Meter, money, fmtDate, STATE_COLOR } from './ui';
 
@@ -146,7 +146,7 @@ export default function MachineInfo({ machine: m, part: partId, context, go, clo
                 </dd>
                 <dd><small>{spare.qty === 0 ? 'Sin stock' : spare.qty < spare.min ? `Bajo mínimo, ${spare.qty} de ${spare.min}` : `${spare.qty} en stock`}</small></dd>
               </div>
-              <div><dt>Proveedor seleccionado</dt><dd>{spare.supplier}</dd>{spare.altSupplier && <dd><small>Alternativo: {spare.altSupplier}</small></dd>}</div>
+              <div><dt>Proveedor seleccionado</dt><dd>{go ? <button className="link" onClick={() => go({ page: 'proveedores', supplier: supplierId(spare.supplier) })}>{spare.supplier}</button> : spare.supplier}</dd>{spare.altSupplier && <dd><small>Alternativo: {spare.altSupplier}</small></dd>}</div>
               <div><dt>Ubicación en bodega</dt><dd>{spare.location}</dd></div>
               <div>
                 <dt>Reposición estimada</dt>

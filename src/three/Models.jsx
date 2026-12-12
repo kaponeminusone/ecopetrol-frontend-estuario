@@ -724,10 +724,11 @@ export const MachineView = forwardRef(function MachineView({ className, style, l
 });
 
 /* Canvas global: fijo detrás de la interfaz, transparente */
-export function SceneCanvas({ eventSource }) {
+export function SceneCanvas({ eventSource, onCreated }) {
   return (
     <Canvas
       eventSource={eventSource}
+      onCreated={onCreated}
       className="scene-canvas"
       dpr={[1, 2]}
       gl={{ antialias: true, alpha: true }}
